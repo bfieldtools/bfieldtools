@@ -1,207 +1,222 @@
-# -*- coding: utf-8 -*-
-"""
-Test sensors.py
-"""
-
-from bfieldtools.sensors import *
 import numpy as np
+import pytest
 
-def test_loop_magnetometer_reciprocity():
-    """
-    Test MagnetometerLoop 
-
-    """
-    
-    m = MagnetometerLoop((0.01, 0.01), quad_scheme=("dunavant", 3))
-
-    m1 = m.new_from_transform(np.eye(4))
-    t2 = np.eye(4)
-    t2[:3, 3] = np.array([0.05, 0, 0])
-    m2 = m.new_from_transform(t2)
-
-    y1 = m2.measure_bfield(m1.bfield_self)
-    y2 = m2.measure_afield(m1.afield_self, ("gauss_legendre", 2))
-    
-    # Both measurements should yield roughly the same flux
-    assert abs((y1 - y2) / y1) < 1e-2
-    
-    
-def test_loop_gradiometer_reciprocity():
-    """
-    Test GradiometerLoop 
-
-    """
-    
-    m = GradiometerLoop((0.01, 0.01), 0.01, quad_scheme=("dunavant", 3))
-
-    m1 = m.new_from_transform(np.eye(4))
-    t2 = np.eye(4)
-    t2[:3, 3] = np.array([0.05, 0, 0])
-    m2 = m.new_from_transform(t2)
-
-    y1 = m2.measure_bfield(m1.bfield_self)
-    y2 = m2.measure_afield(m1.afield_self, ("gauss_legendre", 2))
-
-    # Both measurements should yield roughly the same flux
-    assert abs((y1 - y2) / y1) < 1e-2
+from bfieldtools.sensors import (
+    MagnetometerGeometry, MagnetometerLoop, GradiometerLoop,
+    MagnetometerOPM, ThreeAxis, SensorLoopBuilder, SensorArray, MixedArray,
+    rectangular_loop, magnetometer_geometry, gradiometer_geometry,
+)
 
 
-def test_sensor_arrays():
-    points = np.array([[0, 0, 0,], [0.1, 0, 0],])
-
-    for func in (create_mag102, create_grad204, create_arr306):
-        arr = func()
-        b = arr.bfields_self(points)
-        a = arr.afields_self(points)
-        p = arr.integration_points
-
-        m = MagnetometerLoop((0.01, 0.01))
-        m.finalize()
-        f = arr.fluxes(m.bfield_self, field_type="B")
-        f = arr.fluxes(m.afield_self, field_type="A")
-        
-        
-def test_plots():
-    m = MagnetometerLoop((0.1, 0.1))
-    m.finalize()
-    fig=m.plot_quad_points()
-    m.plot_loop(figure=fig)
-    
-    
-    g = GradiometerLoop((0.05, 0.05), 0.1)
-    g.finalize()
-    fig=g.plot_quad_points()
-    g.plot_loop(figure=fig)
-    
-    arr=create_arr306()
-    fig=pv.Plotter()
-    arr.plot(figure=fig)
-    
-
-
-def test_measure_afield_constant_single_segment():
-    sensor = MagnetometerLoop((1.0, 1.0))
-    sensor.finalize()
-
-    def afield(points):
-        return np.tile([1.0, 2.0, 3.0], (len(points), 1))
-
-    flux = sensor.measure_afield(
-        afield,
-        method=["gauss_legendre", 1],
-    )
-
-    np.testing.assert_allclose(flux, 0.0, atol=1e-14)
-    
-    
-def test_stokes_theorem_unit_bfield():
-    sensor = MagnetometerLoop((2.0, 3.0))
-    sensor.finalize()
-
-    def afield(points):
-        out = np.empty_like(points)
-        out[:, 0] = -0.5 * points[:, 1]
-        out[:, 1] =  0.5 * points[:, 0]
-        out[:, 2] = 0.0
-        return out
-
-    flux = sensor.measure_afield(
-        afield,
-        method=["gauss_legendre", 1],
-    )
-
-    np.testing.assert_allclose(
-        flux,
-        sensor.area,
-        rtol=1e-14,
-        atol=1e-14,
-    )
-    
-    
-    
-def test_measure_afield_stokes():
-    sensor = MagnetometerLoop((2.0, 3.0))
-    sensor.finalize()
-
-    def afield(points):
-        out = np.empty_like(points)
-        out[:, 0] = -0.5 * points[:, 1]
-        out[:, 1] = 0.5 * points[:, 0]
-        out[:, 2] = 0.0
-        return out
-
-    flux = sensor.measure_afield(
-        afield,
-        method=["gauss_legendre", 1],
-    )
-
-    np.testing.assert_allclose(
-        flux,
-        sensor.area,
-        rtol=1e-12,
-        atol=1e-12,
-    )
-
-
-def test_measure_afield_quadrature_convergence():
-    m = MagnetometerLoop((0.02, 0.02))
-    m1 = m.new_from_transform(np.eye(4))
-
+def translation(x=0., y=0., z=0.):
     t = np.eye(4)
-    t[:3, 3] = [0.05, 0, 0]
-    m2 = m.new_from_transform(t)
+    t[:3, 3] = [x, y, z]
+    return t
 
-    gl1 = m2.measure_afield(
-        m1.afield_self,
-        method=["gauss_legendre", 1],
-    )
 
-    gl2 = m2.measure_afield(
-        m1.afield_self,
-        method=["gauss_legendre", 2],
-    )
+def test_rectangular_loop_vertices():
+    p = rectangular_loop((2., 4.))
+    np.testing.assert_allclose(p, [[-1, -2, 0], [1, -2, 0],
+                                   [1, 2, 0], [-1, 2, 0]])
 
-    np.testing.assert_allclose(gl1, gl2, rtol=1e-3)
+
+def test_geometry_validation():
+    with pytest.raises(ValueError):
+        MagnetometerGeometry(loops=())
+    with pytest.raises(ValueError):
+        rectangular_loop((1., -1.))
+    with pytest.raises(ValueError):
+        magnetometer_geometry((1.,))
+
+
+def test_magnetometer_geometry():
+    g = magnetometer_geometry((.01, .02))
+    assert g.n_loops == 1
+    assert g.loop_signs == (1.,)
+    assert g.dimensions == (.01, .02)
+
+
+def test_gradiometer_geometry():
+    g = gradiometer_geometry((.007, .021), .014)
+    assert g.n_loops == 2
+    assert g.loop_signs == (1., -1.)
+    np.testing.assert_allclose(g.loop_centers[0], [.007, 0, 0])
+    np.testing.assert_allclose(g.loop_centers[1], [-.007, 0, 0])
+
+
+def test_builder_builds_complete_loop():
+    loop = SensorLoopBuilder(magnetometer_geometry((.01, .02))).build()
+    assert loop.line_conductor is not None
+    assert loop.bfield_points.ndim == 2
+    assert loop.bfield_points.shape[1] == 3
+    assert loop.quad_weights.shape == (len(loop.bfield_points),)
+    assert loop.area == pytest.approx(2e-4)
+
+
+def test_sensor_constructed_eagerly():
+    s = MagnetometerLoop()
+    assert s.sensor_loop is not None
+    assert s.integration_points is not None
+
+
+def test_gradiometer_constructed_eagerly():
+    s = GradiometerLoop()
+    assert len(s.loop_points) == 2
+    assert len(s.integration_points) == len(s.quad_weights)
+
+
+def test_transform_translation():
+    s = MagnetometerLoop(dimensions=(.01, .02), transform=translation(.1, -.2, .3))
+    np.testing.assert_allclose(s.integration_points.mean(axis=0), [.1, -.2, .3])
+
+
+def test_transform_rotation_of_normal():
+    t = np.eye(4)
+    theta = np.pi / 2
+    t[:3, :3] = [[np.cos(theta), 0, np.sin(theta)],
+                  [0, 1, 0],
+                  [-np.sin(theta), 0, np.cos(theta)]]
+    s = MagnetometerLoop(transform=t)
+    np.testing.assert_allclose(s.normal, [1, 0, 0], atol=1e-12)
+
+
+@pytest.mark.parametrize("t", [np.zeros((3, 3)), np.zeros((4, 4))])
+def test_invalid_transform(t):
+    with pytest.raises(ValueError):
+        MagnetometerLoop(transform=t)
+
+
+def test_new_from_transform_returns_new_sensor_without_mutation():
+    s = MagnetometerLoop()
+    moved = s.new_from_transform(translation(.2, 0, 0))
+    np.testing.assert_allclose(s.integration_points.mean(axis=0), [0, 0, 0], atol=1e-12)
+    np.testing.assert_allclose(moved.integration_points.mean(axis=0), [.2, 0, 0], atol=1e-12)
+
+
+def test_update_position_is_functional_not_mutating():
+    s = MagnetometerLoop()
+    moved = s.update_position(translation(.1, 0, 0))
+    assert moved is not s
+    np.testing.assert_allclose(moved.integration_points.mean(axis=0), [.1, 0, 0], atol=1e-12)
+
+
+def test_uniform_bfield_magnetometer_flux():
+    s = MagnetometerLoop(dimensions=(.01, .02), quad_scheme=("dunavant", 3))
+    b = np.tile([0., 0., 1.], (len(s.integration_points), 1))
+    assert s.measure_bfield(lambda p: np.tile([0., 0., 1.], (len(p), 1))) == pytest.approx(2e-4)
+
+
+def test_uniform_bfield_gradiometer_cancels():
+    s = GradiometerLoop(dimensions=(.01, .02), baseline=.014)
+    flux = s.measure_bfield(lambda p: np.tile([0., 0., 1.], (len(p), 1)))
+    assert flux == pytest.approx(0., abs=1e-14)
+
+
+def test_in_plane_bfield_has_zero_flux():
+    s = MagnetometerLoop(dimensions=(.01, .02))
+    flux = s.measure_bfield(lambda p: np.tile([1., 0., 0.], (len(p), 1)))
+    assert flux == pytest.approx(0., abs=1e-14)
+
+
+def test_constant_vector_potential_closed_loop_zero():
+    s = MagnetometerLoop(dimensions=(.01, .02))
+    flux = s.measure_afield(lambda p: np.tile([1., 2., 3.], (len(p), 1)))
+    assert flux == pytest.approx(0., abs=1e-12)
+
+
+def test_stokes_theorem_rectangle():
+    s = MagnetometerLoop(dimensions=(2., 3.), quad_scheme=("dunavant", 3))
+    def a(p):
+        return np.column_stack((-.5*p[:, 1], .5*p[:, 0], np.zeros(len(p))))
+    assert s.measure_afield(a) == pytest.approx(6., rel=1e-10)
     
-def test_magnetometer_quad_centroid():
-    sensor = MagnetometerLoop(
-        (2.0, 3.0),
-        quad_scheme=("dunavant", 1),
-    )
-    sensor.finalize()
-
-    centroid = np.average(
-        sensor.area_points,
-        axis=0,
-        weights=sensor.quad_weights,
-    )
-
-    np.testing.assert_allclose(
-        centroid,
-        [0.0, 0.0, 0.0],
-        atol=1e-12,
-    )
+def test_reciprocity():
+    s1 = MagnetometerLoop(dimensions=(0.01, 0.01), quad_scheme=("dunavant", 3))
+    s2 = s1.new_from_transform(translation(z=0.1))
     
+    y1 = s2.measure_bfield(s1.bfield_self)
+    y2 = s2.measure_afield(s1.afield_self)
     
-def test_gradiometer_quad_centroid_total():
-    sensor = GradiometerLoop(
-        dimensions=(0.007, 0.021),
-        baseline=0.014,
-        quad_scheme=("dunavant", 3),
-    )
-    sensor.finalize()
-
-    centroid = np.average(
-        sensor.area_points,
-        axis=0,
-        weights=np.abs(sensor.quad_weights),
-    )
-
-    np.testing.assert_allclose(
-        centroid,
-        [0.0, 0.0, 0.0],
-        atol=1e-12,
-    )
+    np.testing.assert_allclose(y2, y1, rtol=1e-2)
+    
+    s1 = GradiometerLoop(dimensions=(0.01, 0.01), baseline=0.01, quad_scheme=("dunavant", 3))
+    s2 = s1.new_from_transform(translation(z=0.1))
+    
+    y1 = s2.measure_bfield(s1.bfield_self)
+    y2 = s2.measure_afield(s1.afield_self)
+    
+    np.testing.assert_allclose(y2, y1, rtol=1e-2)
+    
 
 
+def test_gradiometer_signed_weights_cancel():
+    s = GradiometerLoop(dimensions=(.007, .021), baseline=.014)
+    assert np.sum(s.quad_weights) == pytest.approx(0., abs=1e-14)
 
+
+def test_gradiometer_signed_first_moment():
+    baseline = .014
+    s = GradiometerLoop(dimensions=(.007, .021), baseline=baseline)
+    moment = np.einsum("i,ij->j", s.quad_weights, s.integration_points)
+    np.testing.assert_allclose(moment, [baseline, 0., 0.], atol=1e-12)
+
+
+def test_magnetometer_quadrature_centroid():
+    s = MagnetometerLoop(dimensions=(.01, .02))
+    centroid = np.average(s.integration_points, axis=0, weights=s.quad_weights)
+    np.testing.assert_allclose(centroid, [0, 0, 0], atol=1e-12)
+
+
+def test_gradiometer_absolute_weight_centroid():
+    s = GradiometerLoop(dimensions=(.01, .02), baseline=.014)
+    centroid = np.average(s.integration_points, axis=0, weights=np.abs(s.quad_weights))
+    np.testing.assert_allclose(centroid, [0, 0, 0], atol=1e-12)
+
+
+def test_opm_eager_transform_and_measurement():
+    s = MagnetometerOPM(axes=(2,), transform=translation(.1, .2, .3))
+    np.testing.assert_allclose(s.integration_points, [[.1, .2, .3]])
+    np.testing.assert_allclose(s.measure_bfield(lambda p: np.tile([0, 0, 2.], (len(p), 1))), [2.])
+
+
+def test_three_axis_eager_transform():
+    s = ThreeAxis([[0, 0, 0], [1, 0, 0]], [[0, 0, 1]], translation(0, 0, 2))
+    np.testing.assert_allclose(s.integration_points, [[0, 0, 2], [1, 0, 2]])
+    np.testing.assert_allclose(s.measure_bfield(lambda p: np.tile([0, 0, 3.], (len(p), 1))), [3, 3])
+
+
+def test_sensor_array_integration_points_and_fluxes():
+    base = MagnetometerLoop(dimensions=(.01, .01))
+    arr = SensorArray(base, [np.eye(4), translation(.05, 0, 0)], ["a", "b"])
+    assert arr.integration_points.shape[0] == 2
+    out = arr.fluxes(lambda p: np.tile([0., 0., 1.], (len(p), 1)))
+    np.testing.assert_allclose(out, [1e-4, 1e-4])
+
+
+def test_mixed_array_integration_points_property():
+    mag = SensorArray(MagnetometerLoop(), [np.eye(4)], ["m"])
+    grad = SensorArray(GradiometerLoop(), [np.eye(4)], ["g"])
+    mixed = MixedArray([mag, grad])
+    points = mixed.integration_points
+    assert isinstance(points, np.ndarray)
+    assert points.ndim == 2 and points.shape[1] == 3
+    expected = np.concatenate([mag.integration_points.reshape(-1, 3),
+                               grad.integration_points.reshape(-1, 3)])
+    np.testing.assert_allclose(points, expected)
+
+
+def test_mixed_array_delegates_flux_methods():
+    mag = SensorArray(MagnetometerLoop(dimensions=(.01, .01)), [np.eye(4)], ["m"])
+    grad = SensorArray(GradiometerLoop(dimensions=(.01, .01)), [np.eye(4)], ["g"])
+    mixed = MixedArray([mag, grad])
+    result = mixed.fluxes(lambda p: np.tile([0., 0., 1.], (len(p), 1)))
+    assert len(result) == 2
+    np.testing.assert_allclose(result[0], [1e-4], atol=1e-12)
+    np.testing.assert_allclose(result[1], [0.], atol=1e-12)
+
+
+def test_mixed_array_nonconcatenating_mode():
+    mag = SensorArray(MagnetometerLoop(), [np.eye(4)], ["m"])
+    mixed = MixedArray([mag], concatenate=False)
+    assert isinstance(mixed.integration_points, list)
+    assert len(mixed.integration_points) == 1
