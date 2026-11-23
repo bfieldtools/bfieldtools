@@ -19,7 +19,7 @@ cell edges. ``--no-show`` runs the numerical checks without opening a window;
 ``--major-sections``, ``--minor-sections``, and reduce ``--max-volume`` (m^3) for
 mesh studies. ``--check-convergence`` tightens integration on the same mesh;
 this does not establish spatial accuracy or skin-depth resolution. The
-augmented basis uses a size-limited dense reference construction.
+global-mode extraction uses a size-limited dense SVD.
 """
 
 import argparse
@@ -30,8 +30,7 @@ from scipy.integrate import solve_ivp
 from scipy.linalg import cho_factor, cho_solve, eigh
 
 from bfieldtools.volume import (
-    augmented_flux_basis,
-    build_face_current_basis,
+    build_cell_current_basis,
     build_topology,
     inductance_matrix,
     loop_coupling,
@@ -129,13 +128,12 @@ def simulate(args):
     )
     mesh = tetrahedralize(surface, max_volume=args.max_volume)
     topology = build_topology(mesh)
-    space = augmented_flux_basis(topology)
-    if space.n_global != 1:
+    if topology.n_global != 1:
         raise RuntimeError("a solid torus must have exactly one global current mode")
-    basis = build_face_current_basis(mesh, space)
+    basis = build_cell_current_basis(mesh, topology)
     print(
         f"{len(mesh.tetrahedra)} cells; {basis.n_dofs} currents = "
-        f"{len(space.local_edges)} local + 1 global",
+        f"{basis.n_dofs - topology.n_global} local + 1 global",
         flush=True,
     )
     resistance = resistance_matrix(basis, 1e-8).toarray()
@@ -231,14 +229,15 @@ def simulate(args):
         / 2
     )
     measured = np.einsum("cfi,cit->cft", area_vectors[topology.cell_faces], fields)
-    fluxes = space.fluxes @ coefficients[:, np.searchsorted(times, snapshots)]
-    leakage = np.max(abs(measured - fluxes[topology.cell_faces])) / np.max(
-        abs(measured)
-    )
+    fluxes = np.zeros((len(topology.faces), len(snapshots)))
+    fluxes[topology.cell_faces.ravel()] = measured.reshape(-1, len(snapshots))
+    leakage = max(
+        np.max(abs(measured - fluxes[topology.cell_faces])),
+        np.max(abs(fluxes[topology.boundary_face_mask])),
+        np.max(abs(topology.divergence @ fluxes)),
+    ) / np.max(abs(measured))
     if leakage > 1e-10:
-        raise RuntimeError(
-            "physical face fluxes disagree with the conserved flux basis"
-        )
+        raise RuntimeError("current continuity, conservation, or boundary flux failed")
     print(
         f"Peak circulating current: {np.max(abs(circulating)):.6g} A; "
         f"peak magnetic energy: {energy.max():.6g} J"

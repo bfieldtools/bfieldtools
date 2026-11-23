@@ -25,8 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from bfieldtools.volume import (
     TetraMesh,
     TetraTopology,
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     inductance_matrix,
     load_example_tetra_mesh,
 )
@@ -101,9 +100,7 @@ def main():
     unit = load_example_tetra_mesh()
     mesh = TetraMesh(0.1 * unit.vertices, unit.tetrahedra)
     topology = TetraTopology.from_mesh(mesh)
-    basis = build_edge_current_basis(
-        mesh, topology, TreeCotreeGauge.from_topology(topology)
-    )
+    basis = build_cell_current_basis(mesh, topology)
     print("Running fixed-rule assembly...", flush=True)
     start = perf_counter()
     reference = inductance_matrix(basis, **SETTINGS)

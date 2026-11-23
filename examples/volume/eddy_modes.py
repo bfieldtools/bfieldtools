@@ -36,8 +36,7 @@ from scipy.linalg import eigh
 
 from bfieldtools.volume import (
     TetraTopology,
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     inductance_matrix,
     reconstruct_currents,
     resistance_matrix,
@@ -144,8 +143,7 @@ def main():
     unit = load_example_tetra_mesh()
     mesh = TetraMesh(unit.vertices * args.radius, unit.tetrahedra)
     topology = TetraTopology.from_mesh(mesh)
-    gauge = TreeCotreeGauge.from_topology(topology)
-    basis = build_edge_current_basis(mesh, topology, gauge)
+    basis = build_cell_current_basis(mesh, topology)
     if min(args.modes) < 0 or max(args.modes) >= basis.n_dofs:
         parser.error(f"mode indices must be between 0 and {basis.n_dofs-1}")
     resistance = resistance_matrix(basis, args.resistivity).toarray()

@@ -22,8 +22,7 @@ from benchmarks.profile_volume_eddy_assembly import classify_pairs
 from bfieldtools.volume import (
     TetraMesh,
     TetraTopology,
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     inductance_matrix,
     load_example_tetra_mesh,
     resistance_matrix,
@@ -150,9 +149,7 @@ def main():
                 unit = TetraMesh(archive["vertices"], archive["tetrahedra"])
         mesh = TetraMesh(0.1 * unit.vertices, unit.tetrahedra)
         topology = TetraTopology.from_mesh(mesh)
-        basis = build_edge_current_basis(
-            mesh, topology, TreeCotreeGauge.from_topology(topology)
-        )
+        basis = build_cell_current_basis(mesh, topology)
         resistance = resistance_matrix(basis, 1e-8).toarray()
         case = dict(
             ncells=len(mesh.tetrahedra), ndofs=basis.n_dofs, pairs=classify_pairs(mesh)

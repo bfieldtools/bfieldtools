@@ -8,6 +8,7 @@ from bfieldtools.volume import (
     CellCurrentBasis,
     TreeCotreeGauge,
     build_edge_current_basis,
+    build_cell_current_basis,
     cell_current_operators,
     TetraMesh,
     TetraTopology,
@@ -20,8 +21,7 @@ from .test_volume_topology import cube_mesh
 
 def make_basis(mesh):
     topology = TetraTopology.from_mesh(mesh)
-    gauge = TreeCotreeGauge.from_topology(topology)
-    return build_edge_current_basis(mesh, topology, gauge)
+    return build_cell_current_basis(mesh, topology)
 
 
 def barycentric_currents(mesh, topology, gauge, coefficients):

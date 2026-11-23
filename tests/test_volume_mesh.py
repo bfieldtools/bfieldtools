@@ -9,7 +9,7 @@ import trimesh
 from bfieldtools.utils import load_example_mesh
 from bfieldtools.volume import (
     TetraMesh,
-    augmented_flux_basis,
+    build_flux_basis,
     build_topology,
     tetrahedralize,
 )
@@ -161,7 +161,7 @@ def test_torus_tetgen():
         np.testing.assert_allclose(boundary.area, surface.area, rtol=1e-8)
         # The central tunnel remains empty, including between surface vertices.
         assert np.linalg.norm(mesh.cell_centers[:, :2], axis=1).min() > 0.65
-        assert augmented_flux_basis(build_topology(mesh)).n_global == 1
+        assert build_flux_basis(build_topology(mesh)).n_global == 1
     assert len(fine.tetrahedra) > len(coarse.tetrahedra)
     assert fine.volumes.max() < coarse.volumes.max()
     np.testing.assert_array_equal(surface.vertices, vertices)

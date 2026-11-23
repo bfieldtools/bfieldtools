@@ -29,8 +29,7 @@ import pyvista as pv
 from scipy.linalg import eigh
 
 from bfieldtools.volume import (
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     TetraTopology,
     reconstruct_currents,
     resistance_matrix,
@@ -126,8 +125,7 @@ def main():
     args = parser.parse_args()
     mesh = load_example_tetra_mesh()
     topology = TetraTopology.from_mesh(mesh)
-    gauge = TreeCotreeGauge.from_topology(topology)
-    basis = build_edge_current_basis(mesh, topology, gauge)
+    basis = build_cell_current_basis(mesh, topology)
     matrix = resistance_matrix(basis, args.resistivity)
     if min(args.modes) < 0 or max(args.modes) >= basis.n_dofs:
         parser.error(f"mode indices must be between 0 and {basis.n_dofs - 1}")

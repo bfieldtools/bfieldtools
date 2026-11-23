@@ -21,8 +21,7 @@ import numpy as np
 
 from bfieldtools.volume import (
     TetraMesh,
-    augmented_flux_basis,
-    build_face_current_basis,
+    build_cell_current_basis,
     build_topology,
     reconstruct_currents,
     resistance_matrix,
@@ -48,22 +47,32 @@ def voxel_mesh(omit):
 
 def check_space(mesh, expected_global):
     topology = build_topology(mesh)
-    space = augmented_flux_basis(topology)
-    assert space.n_global == expected_global
-    assert space.n_dofs == (
+    basis = build_cell_current_basis(mesh, topology)
+    assert topology.n_global == expected_global
+    assert basis.n_dofs == (
         np.count_nonzero(~topology.boundary_face_mask)
         - len(mesh.tetrahedra)
         + topology.n_components
     )
-    np.testing.assert_allclose(
-        topology.divergence @ space.fluxes.toarray(), 0, atol=1e-13
+    # Recover oriented face fluxes from the Cartesian currents, independently
+    # checking continuity, conservation, and boundary leakage.
+    currents = reconstruct_currents(basis, np.eye(basis.n_dofs))
+    triangles = mesh.vertices[topology.faces]
+    area_vectors = (
+        np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        / 2
     )
-    basis = build_face_current_basis(mesh, space)
+    measured = np.einsum("cfi,cik->cfk", area_vectors[topology.cell_faces], currents)
+    fluxes = np.zeros((len(topology.faces), basis.n_dofs))
+    fluxes[topology.cell_faces.ravel()] = measured.reshape(-1, basis.n_dofs)
+    np.testing.assert_allclose(measured, fluxes[topology.cell_faces], atol=1e-13)
+    np.testing.assert_allclose(topology.divergence @ fluxes, 0, atol=1e-13)
+    np.testing.assert_allclose(fluxes[topology.boundary_face_mask], 0, atol=1e-13)
     print(
-        f"{len(mesh.tetrahedra)} cells; {space.n_dofs} independent currents = "
-        f"{len(space.local_edges)} local + {space.n_global} global"
+        f"{len(mesh.tetrahedra)} cells; {basis.n_dofs} independent currents = "
+        f"{basis.n_dofs - topology.n_global} local + {topology.n_global} global"
     )
-    return topology, space, basis
+    return topology, fluxes, basis
 
 
 def main():
@@ -74,7 +83,7 @@ def main():
     args = parser.parse_args()
     mesh = voxel_mesh(tuple((1, 1, z) for z in range(3)))
     print("Solid ring:")
-    topology, space, basis = check_space(mesh, 1)
+    topology, face_fluxes, basis = check_space(mesh, 1)
 
     triangles = mesh.vertices[topology.faces]
     on_cut = np.all(np.isclose(triangles[:, :, 1], 1 / 3), axis=1)
@@ -83,12 +92,12 @@ def main():
         triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]
     )
     cut = on_cut * np.sign(normals[:, 1])
-    cut_flux = cut @ space.fluxes
+    cut_flux = cut @ face_fluxes
     np.testing.assert_allclose(cut_flux[:-1], 0, atol=1e-14)
     assert abs(cut_flux[-1]) > 0.1
-    coefficients = np.zeros(space.n_dofs)
+    coefficients = np.zeros(basis.n_dofs)
     coefficients[-1] = 1 / cut_flux[-1]
-    fluxes = space.fluxes @ coefficients
+    fluxes = face_fluxes @ coefficients
     np.testing.assert_allclose(cut @ fluxes, 1)
     currents = reconstruct_currents(basis, coefficients)
     loss = coefficients @ resistance_matrix(basis, 1.0) @ coefficients

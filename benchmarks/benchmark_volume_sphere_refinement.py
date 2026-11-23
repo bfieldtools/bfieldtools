@@ -29,8 +29,7 @@ from benchmarks.profile_volume_eddy_assembly import (
 from bfieldtools.volume import (
     TetraMesh,
     TetraTopology,
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     inductance_matrix,
     load_example_tetra_mesh,
     resistance_matrix,
@@ -144,9 +143,7 @@ def main():
         start = perf_counter()
         mesh = TetraMesh(0.1 * unscaled.vertices, unscaled.tetrahedra)
         topology = TetraTopology.from_mesh(mesh)
-        basis = build_edge_current_basis(
-            mesh, topology, TreeCotreeGauge.from_topology(topology)
-        )
+        basis = build_cell_current_basis(mesh, topology)
         case = dict(
             ncells=len(mesh.tetrahedra),
             nvertices=len(mesh.vertices),

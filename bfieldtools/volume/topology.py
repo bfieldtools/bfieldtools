@@ -26,24 +26,67 @@ def _readonly(*arrays: NDArray) -> None:
 class TetraTopology:
     """Connectivity and oriented incidence operators for a tetrahedral mesh.
 
-    Construct with from_mesh() or build_topology(). Frozen fields prevent
-    reassignment; SciPy matrix storage remains mutable.
+    Attributes
+    ----------
+    tetrahedra : ndarray of int, shape (ncells, 4)
+        Ordered, positively oriented cell connectivity shared with the mesh.
+    n_vertices : int
+        Number of mesh vertices, including unused vertices.
+    edges : ndarray of int, shape (nedges, 2)
+        Global edge endpoints, directed from the smaller index to the larger.
+    cell_edges : ndarray of int, shape (ncells, 6)
+        Global edge indices for each cell, in `TETRA_EDGES` order.
+    cell_edge_signs : ndarray of int, shape (ncells, 6)
+        Signs relating local edge directions to global directions.
+    faces : ndarray of int, shape (nfaces, 3)
+        Sorted global face vertices, oriented in their listed order.
+    cell_faces : ndarray of int, shape (ncells, 4)
+        Global face indices for each cell, in outward `TETRA_FACES` order.
+    cell_face_signs : ndarray of int, shape (ncells, 4)
+        Signs relating global face orientations to outward cell orientations.
+    face_edges : ndarray of int, shape (nfaces, 3)
+        Global edge indices for the vertex pairs (a, b), (b, c), and (a, c)
+        of each sorted face (a, b, c).
+    boundary_face_mask : ndarray of bool, shape (nfaces,)
+        Faces incident to exactly one cell.
+    boundary_edge_mask : ndarray of bool, shape (nedges,)
+        Edges contained in boundary faces.
+    boundary_vertex_mask : ndarray of bool, shape (n_vertices,)
+        Vertices contained in boundary faces.
+    active_vertex_mask : ndarray of bool, shape (n_vertices,)
+        Vertices referenced by cells.
+    vertex_components : ndarray of int, shape (n_vertices,)
+        Conductor component labels; unused vertices have label -1.
+    cell_components : ndarray of int, shape (ncells,)
+        Conductor component labels for cells.
+    n_components : int
+        Number of connected conductor components.
+    gradient : scipy.sparse.csr_matrix, shape (nedges, n_vertices)
+        Cached incidence matrix mapping nodal values to edge differences.
+    curl : scipy.sparse.csr_matrix, shape (nfaces, nedges)
+        Cached incidence matrix mapping edge integrals to face fluxes.
+    divergence : scipy.sparse.csr_matrix, shape (ncells, nfaces)
+        Cached incidence matrix mapping face fluxes to integrated cell
+        balances, without division by cell volumes.
+    n_global : int
+        Number of global current modes, equal to the sum of boundary surface
+        genera. Access validates and caches the boundary analysis.
 
-    Global edges point from the smaller vertex index to the larger. Global
-    faces have sorted vertex indices, with orientation (a, b, c). Local edges
-    follow TETRA_EDGES; local faces follow the outward TETRA_FACES ordering.
+    See Also
+    --------
+    build_topology : Construct connectivity and incidence metadata from a mesh.
 
-    ``gradient`` maps nodal values to edge differences, ``curl`` maps edge
-    integrals to face fluxes, and ``divergence`` maps face fluxes to cell
-    balances. These are incidence matrices, without metric factors. In
-    particular, divergence gives integrated balance, not divergence density.
+    Notes
+    -----
+    Construct with `from_mesh` or `build_topology`. Only connectivity and
+    vertex count are retained, so the topology can be reused with different
+    geometries having identical ordered connectivity. Incidence matrices
+    contain no metric factors. For each sorted face, its edge signs are
+    positive, positive, and negative in `face_edges` order.
 
-    Only connectivity and vertex count are retained, with no reference to vertex
-    coordinates. The same topology can be reused with different geometries having
-    identical connectivity and cell ordering.
-
-    Unused mesh vertices are allowed and have component label -1. Face, edge,
-    and vertex boundary masks refer to the boundary of the volume mesh.
+    Boundary masks describe the boundary of the volume mesh. Frozen fields
+    prevent reassignment; array storage is read-only, while sparse matrix
+    storage remains mutable.
     """
 
     tetrahedra: NDArray[np.int64]
@@ -83,17 +126,51 @@ class TetraTopology:
         """Cached cell–face incidence; see divergence_matrix()."""
         return divergence_matrix(self)
 
+    @cached_property
+    def _boundary_info(self):
+        """Validated boundary labels, component count, and handle count."""
+        return _boundary_components(self)
+
+    @property
+    def n_global(self) -> int:
+        """Number of global current modes: sum of boundary surface genera.
+
+        Computed from connectivity, independently of any gauge. The first
+        access validates manifold boundaries and conductor face connectivity;
+        the shared boundary analysis is cached for subsequent constructions.
+        """
+        return self._boundary_info[2]
+
 
 @dataclass(frozen=True, eq=False)
 class TreeCotreeGauge:
-    """Independent edge-potential representation after boundary and tree gauging.
+    """Independent edge potentials after boundary and tree gauging.
 
-    tree_edges and retained_edges index the topology's global edge array.
-    Boundary edges belong to neither set. prolongation maps independent
-    coefficients to all edge coefficients; curl maps them to all face fluxes.
-    n_dofs is the number of retained edges. Construct with from_topology() or
-    tree_cotree_gauge().
-    Frozen fields prevent reassignment; SciPy matrix storage remains mutable.
+    Attributes
+    ----------
+    tree_edges : ndarray of int, shape (ntree,)
+        Global indices of the spanning-forest edges whose potential
+        coefficients are fixed to zero. Boundary edges are excluded.
+    retained_edges : ndarray of int, shape (n_dofs,)
+        Global indices of the cotree edges forming the local current basis.
+    n_dofs : int
+        Number of retained edges and independent local coefficients.
+    prolongation : scipy.sparse.csr_matrix, shape (nedges, n_dofs)
+        Map from independent coefficients to all edge coefficients, with
+        zero entries on tree and boundary edges.
+    curl : scipy.sparse.csr_matrix, shape (nfaces, n_dofs)
+        Map from independent coefficients to all oriented face fluxes.
+
+    See Also
+    --------
+    tree_cotree_gauge : Select the boundary-compatible tree and cotree.
+
+    Notes
+    -----
+    Construct with `from_topology` or `tree_cotree_gauge`. The local curls
+    omit handle currents when the topology has nonzero `n_global`; use
+    `bfieldtools.volume.build_flux_basis` for the complete current space.
+    Frozen fields prevent reassignment; sparse matrix storage remains mutable.
     """
 
     tree_edges: NDArray[np.int64]
@@ -256,25 +333,26 @@ def divergence_matrix(topology: TetraTopology) -> csr_matrix:
 
 
 def tree_cotree_gauge(topology: TetraTopology) -> TreeCotreeGauge:
-    """Choose independent edge curls for solid-ball conductor components.
+    """Select independent local edge curls for solids with cavities and handles.
 
-    Set boundary-edge coefficients to zero, contract each component's boundary
-    to one root, and build a spanning forest joining its interior vertices to
-    that root. All remaining nonboundary edges are the independent cotree
-    unknowns. Parallel edges to a root and root self-loops are supported.
+    Set boundary-edge coefficients to zero, contract EACH connected boundary
+    surface to its own root, and build a spanning tree per conductor joining
+    these roots and the interior vertices. The remaining interior edges give
+    independent cotree curls. There is one additional tree edge per cavity.
 
-    Handles, cavities, and nonmanifold boundaries need additional treatment
-    and raise ValueError. Geometry must satisfy TetraMesh's conformity contract.
+    The local curls need topology.n_global additional modes for completeness;
+    use build_flux_basis() to construct the full current space in all cases.
+    Conforming, orientable manifold conductor meshes are required.
     """
     if not isinstance(topology, TetraTopology):
         raise TypeError("topology must be a TetraTopology")
-    _check_supported_boundary(topology)
+    boundary_labels, nboundary, _ = topology._boundary_info
     interior = topology.active_vertex_mask & ~topology.boundary_vertex_mask
     ninterior = np.count_nonzero(interior)
     quotient = np.full(topology.n_vertices, -1, dtype=np.int64)
     quotient[interior] = np.arange(ninterior)
     boundary = topology.boundary_vertex_mask
-    quotient[boundary] = ninterior + topology.vertex_components[boundary]
+    quotient[boundary] = ninterior + boundary_labels[boundary]
     candidates = np.flatnonzero(~topology.boundary_edge_mask)
     pairs = np.sort(quotient[topology.edges[candidates]], axis=1)
     nonloops = pairs[:, 0] != pairs[:, 1]
@@ -282,7 +360,7 @@ def tree_cotree_gauge(topology: TetraTopology) -> TreeCotreeGauge:
     # the contracted boundary. Choose the first global edge for that pair.
     pairs, first = np.unique(pairs[nonloops], axis=0, return_index=True)
     edge_ids = candidates[nonloops][first]
-    nquotient = ninterior + topology.n_components
+    nquotient = ninterior + nboundary
     graph = coo_matrix(
         (
             np.concatenate((edge_ids + 1, edge_ids + 1)),
@@ -296,24 +374,23 @@ def tree_cotree_gauge(topology: TetraTopology) -> TreeCotreeGauge:
     # Positive edge IDs are deterministic weights and also identify the
     # selected mesh edges. The choice of spanning tree has no physical role.
     tree_edges = np.sort(minimum_spanning_tree(graph).data.astype(np.int64) - 1)
-    if len(tree_edges) != ninterior:
+    if len(tree_edges) != nquotient - topology.n_components:
         raise ValueError("interior vertices do not connect to the boundary roots")
     retained = ~topology.boundary_edge_mask.copy()
     retained[tree_edges] = False
     retained_edges = np.flatnonzero(retained)
     n_dofs = len(retained_edges)
 
-    # Compare with the complete dual-graph conserved-flux space. In this
-    # supported topology the relative curl has precisely this dimension.
+    # The complete conserved space has one redundant cell balance per solid.
+    # Cotree curls span its local part; boundary genera count the handle modes.
     interior_faces = ~topology.boundary_face_mask
-    incidence = topology.divergence[:, interior_faces].astype(np.int64)
-    ndual, _ = connected_components(incidence @ incidence.T, directed=False)
-    expected = np.count_nonzero(interior_faces) - len(topology.tetrahedra) + ndual
-    if ndual != topology.n_components or n_dofs != expected:
-        raise ValueError(
-            "mesh topology requires additional global patterns or constraints; "
-            "the solid-ball tree gauge is insufficient"
-        )
+    expected = (
+        np.count_nonzero(interior_faces)
+        - len(topology.tetrahedra)
+        + topology.n_components
+    )
+    if n_dofs + topology.n_global != expected:
+        raise ValueError("mesh topology is inconsistent with the cotree current space")
     _readonly(tree_edges, retained_edges)
 
     prolongation = coo_matrix(
@@ -329,33 +406,62 @@ def tree_cotree_gauge(topology: TetraTopology) -> TreeCotreeGauge:
     )
 
 
-def _check_supported_boundary(topology: TetraTopology) -> None:
-    faces = topology.faces[topology.boundary_face_mask]
-    face_edges = topology.face_edges[topology.boundary_face_mask]
-    counts = np.bincount(face_edges.ravel(), minlength=len(topology.edges))
+def _boundary_components(topology: TetraTopology):
+    """Validate manifold/face connectivity; label boundaries and count handles."""
+    if not isinstance(topology, TetraTopology):
+        raise TypeError("topology must be a TetraTopology")
+    boundary_faces = topology.faces[topology.boundary_face_mask]
+    counts = np.bincount(
+        topology.face_edges[topology.boundary_face_mask].ravel(),
+        minlength=len(topology.edges),
+    )
     if np.any(counts[topology.boundary_edge_mask] != 2):
-        raise ValueError("tree gauge requires a closed manifold boundary")
+        raise ValueError("current basis requires a closed manifold boundary")
+    # Each boundary vertex must have a single circular link. Edge counts alone
+    # would accept two otherwise valid solids pinched together at one vertex.
+    links = {}
+    for face in boundary_faces:
+        for i, vertex in enumerate(face):
+            links.setdefault(int(vertex), []).append(tuple(np.delete(face, i)))
+    for pairs in links.values():
+        pairs = np.asarray(pairs)
+        _, inverse = np.unique(pairs, return_inverse=True)
+        pairs = inverse.reshape(-1, 2)
+        graph = coo_matrix(
+            (np.ones(len(pairs)), pairs.T),
+            shape=(int(pairs.max()) + 1,) * 2,
+        ).tocsr()
+        if connected_components(graph, directed=False)[0] != 1:
+            raise ValueError("current basis requires manifold boundary vertex links")
+    interior_faces = np.flatnonzero(~topology.boundary_face_mask)
+    incidence = topology.divergence[:, interior_faces].tocsc()
+    if np.any(np.diff(incidence.indptr) != 2):
+        raise ValueError("each interior face must join two cells")
+    cells = incidence.indices.reshape(-1, 2)
+    signs = incidence.data.reshape(-1, 2)
+    if np.any(signs.sum(axis=1) != 0):
+        raise ValueError("interior faces must have opposite cell orientations")
+    graph = coo_matrix(
+        (np.ones(len(cells)), cells.T),
+        shape=(len(topology.tetrahedra),) * 2,
+    ).tocsr()
+    if connected_components(graph, directed=False)[0] != topology.n_components:
+        raise ValueError("conductor components must be connected through faces")
     boundary_vertices = np.flatnonzero(topology.boundary_vertex_mask)
     boundary_edges = topology.edges[topology.boundary_edge_mask]
     adjacency = coo_matrix(
         (np.ones(len(boundary_edges)), boundary_edges.T),
         shape=(topology.n_vertices, topology.n_vertices),
     ).tocsr()[boundary_vertices][:, boundary_vertices]
-    _, labels = connected_components(adjacency, directed=False)
-    components = topology.vertex_components[boundary_vertices]
-    for component in range(topology.n_components):
-        if len(np.unique(labels[components == component])) != 1:
-            raise ValueError(
-                "tree gauge requires one connected boundary per conductor; "
-                "cavities need additional gauge constraints"
-            )
-        nv = np.count_nonzero(components == component)
-        ne = np.count_nonzero(
-            topology.vertex_components[boundary_edges[:, 0]] == component
-        )
-        nf = np.count_nonzero(topology.vertex_components[faces[:, 0]] == component)
-        if nv - ne + nf != 2:
-            raise ValueError(
-                "tree gauge currently supports genus-zero boundaries; "
-                "handles need additional global current patterns"
-            )
+    nboundary, components = connected_components(adjacency, directed=False)
+    labels = np.full(topology.n_vertices, -1, dtype=np.int64)
+    labels[boundary_vertices] = components
+    chi = (
+        np.bincount(components, minlength=nboundary)
+        - np.bincount(labels[boundary_edges[:, 0]], minlength=nboundary)
+        + np.bincount(labels[boundary_faces[:, 0]], minlength=nboundary)
+    )
+    if np.any(chi > 2) or np.any(chi % 2):
+        raise ValueError("current basis requires orientable closed boundaries")
+    _readonly(labels)
+    return labels, nboundary, int(np.sum((2 - chi) // 2))

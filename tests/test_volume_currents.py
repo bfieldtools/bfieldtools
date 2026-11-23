@@ -10,9 +10,11 @@ from scipy.sparse import csr_matrix
 from bfieldtools.volume import (
     ConservedFluxBasis,
     TetraMesh,
-    augmented_flux_basis,
+    build_flux_basis,
     build_edge_current_basis,
-    build_face_current_basis,
+    build_cell_current_basis,
+    CellCurrentBasis,
+    cell_face_current_operators,
     build_topology,
     inductance_matrix,
     loop_coupling,
@@ -35,13 +37,20 @@ def double_mesh(mesh):
     )
 
 
+def _face_basis(mesh, topology, *, flux_basis):
+    """Independent RT0 reference from explicit conserved face columns."""
+    return CellCurrentBasis(
+        mesh, cell_face_current_operators(mesh, topology, flux_basis.fluxes)
+    )
+
+
 def conserved_reference(topology):
     """Independent full divergence-nullspace reference; no local curl input."""
     interior = np.flatnonzero(~topology.boundary_face_mask)
     z = null_space(topology.divergence[:, interior].toarray().astype(float))
     fluxes = np.zeros((len(topology.faces), z.shape[1]))
     fluxes[interior] = z
-    return ConservedFluxBasis(topology, csr_matrix(fluxes))
+    return ConservedFluxBasis(csr_matrix(fluxes))
 
 
 @pytest.mark.parametrize(
@@ -52,6 +61,7 @@ def conserved_reference(topology):
         (ring_mesh(), 1),
         (cube_mesh(3, omit=((1, 1, 1),)), 0),
         (double_mesh(ring_mesh()), 2),
+        (double_mesh(cube_mesh(3, omit=((1, 1, 1),))), 0),
         (cube_mesh(5, omit=tuple((x, 2, z) for x in (1, 3) for z in range(5))), 2),
         (cube_mesh(5, omit=tuple((3, 3, z) for z in range(5)) + ((1, 1, 2),)), 1),
         # Thin two-handle slab: no interior vertices, so the stack is wide.
@@ -73,8 +83,14 @@ def conserved_reference(topology):
 )
 def test_complete_flux_spaces(mesh, expected_global):
     topology = build_topology(mesh)
-    augmented = augmented_flux_basis(topology)
+    augmented = build_flux_basis(topology)
     assert augmented.n_global == expected_global
+    gauge = tree_cotree_gauge(topology)
+    assert topology.n_global == expected_global
+    np.testing.assert_array_equal(augmented.local_edges, gauge.retained_edges)
+    np.testing.assert_array_equal(
+        augmented.fluxes[:, : gauge.n_dofs].toarray(), gauge.curl.toarray()
+    )
     reference = conserved_reference(topology)
     dimension = reference.n_dofs
     assert augmented.n_dofs == dimension
@@ -91,7 +107,7 @@ def test_complete_flux_spaces(mesh, expected_global):
     )
     # Independently integrate reconstructed currents through every face of
     # every cell: checks RT reconstruction, orientation, and continuity.
-    basis = build_face_current_basis(mesh, augmented)
+    basis = build_cell_current_basis(mesh, topology)
     currents = reconstruct_currents(basis, np.eye(dimension))
     triangles = mesh.vertices[topology.faces]
     area_vectors = (
@@ -116,10 +132,52 @@ def test_complete_flux_spaces(mesh, expected_global):
     )
 
 
+@pytest.mark.parametrize(
+    "mesh", [cube_mesh(2), cube_mesh(3, omit=((1, 1, 1),)), ring_mesh()]
+)
+def test_cell_builder_matches_full_face_reconstruction(mesh, mocker):
+    topology = build_topology(mesh)
+    supplied = build_flux_basis(topology, rtol=1e-9)
+    reference = _face_basis(mesh, topology, flux_basis=supplied)
+    from bfieldtools.volume.currents import _global_fluxes
+
+    construct = mocker.patch(
+        "bfieldtools.volume.basis._global_fluxes", wraps=_global_fluxes
+    )
+    actual = build_cell_current_basis(
+        mesh, topology, rtol=1e-9, max_dense_entries=1_000_000
+    )
+    construct.assert_called_once_with(topology, rtol=1e-9, max_dense_entries=1_000_000)
+    assert actual.n_dofs == reference.n_dofs
+    for a, b in zip(actual.operators, reference.operators):
+        np.testing.assert_allclose(a.toarray(), b.toarray(), atol=1e-13)
+
+
+def test_global_fluxes_are_independent_of_gauge(mocker):
+    from bfieldtools.volume.currents import _global_fluxes
+
+    topology = build_topology(ring_mesh())
+    mocker.patch(
+        "bfieldtools.volume.currents.tree_cotree_gauge",
+        side_effect=AssertionError("global modes must not build a gauge"),
+    )
+    fluxes = _global_fluxes(topology, rtol=1e-10, max_dense_entries=4_000_000)
+    assert topology.n_global == 1
+    assert fluxes.shape == (len(topology.faces), 1)
+    np.testing.assert_allclose(topology.divergence @ fluxes.toarray(), 0, atol=1e-13)
+    np.testing.assert_array_equal(fluxes[topology.boundary_face_mask].toarray(), 0)
+    np.testing.assert_allclose(
+        topology.curl[:, ~topology.boundary_edge_mask].T @ fluxes.toarray(),
+        0,
+        atol=1e-13,
+    )
+    np.testing.assert_allclose((fluxes.T @ fluxes).toarray(), np.eye(1), atol=1e-13)
+
+
 def test_ring_global_current_crosses_cut_local_curls_do_not():
     mesh = ring_mesh()
     topology = build_topology(mesh)
-    space = augmented_flux_basis(topology)
+    space = build_flux_basis(topology)
     triangles = mesh.vertices[topology.faces]
     on_cut = np.all(np.isclose(triangles[:, :, 1], 1 / 3), axis=1)
     on_cut &= np.all(triangles[:, :, 0] >= 2 / 3 - 1e-14, axis=1)
@@ -131,21 +189,23 @@ def test_ring_global_current_crosses_cut_local_curls_do_not():
     np.testing.assert_allclose(periods[:-1], 0, atol=1e-14)
     assert abs(periods[-1]) > 0.1
     currents = reconstruct_currents(
-        build_face_current_basis(mesh, space),
+        _face_basis(mesh, topology, flux_basis=space),
         np.r_[np.zeros(space.n_dofs - 1), 1 / periods[-1]],
     )
     assert np.linalg.norm(currents) > 0
     assert (cut @ (space.fluxes[:, -1] / periods[-1]))[0] == pytest.approx(1)
 
 
-def test_face_reconstruction_matches_legacy_edge_operators():
-    mesh = cube_mesh(2)
+@pytest.mark.parametrize(
+    "mesh", [cube_mesh(2), cube_mesh(3, omit=((1, 1, 1),)), ring_mesh()]
+)
+def test_face_reconstruction_matches_edge_operators(mesh):
     topology = build_topology(mesh)
     legacy = build_edge_current_basis(mesh, topology, tree_cotree_gauge(topology))
     # Use the old gauge's exact flux columns, testing the new reconstruction
     # without a numerically fitted change of basis.
-    flux_basis = ConservedFluxBasis(topology, tree_cotree_gauge(topology).curl)
-    reconstructed = build_face_current_basis(mesh, flux_basis)
+    flux_basis = ConservedFluxBasis(tree_cotree_gauge(topology).curl)
+    reconstructed = _face_basis(mesh, topology, flux_basis=flux_basis)
     for actual, expected in zip(reconstructed.operators, legacy.operators):
         np.testing.assert_allclose(actual.toarray(), expected.toarray(), atol=2e-14)
 
@@ -153,9 +213,9 @@ def test_face_reconstruction_matches_legacy_edge_operators():
 def test_impedance_coupling_and_modes_are_basis_invariant():
     mesh = ring_mesh()
     topology = build_topology(mesh)
-    reference, augmented = conserved_reference(topology), augmented_flux_basis(topology)
-    independent = build_face_current_basis(mesh, reference)
-    local_global = build_face_current_basis(mesh, augmented)
+    reference, augmented = conserved_reference(topology), build_flux_basis(topology)
+    independent = _face_basis(mesh, topology, flux_basis=reference)
+    local_global = build_cell_current_basis(mesh, topology)
     transform = np.linalg.lstsq(
         reference.fluxes.toarray(), augmented.fluxes.toarray(), rcond=None
     )[0]
@@ -186,11 +246,12 @@ def test_impedance_coupling_and_modes_are_basis_invariant():
 
 def test_orientation_permutation_and_geometric_scaling():
     mesh = ring_mesh()
-    space = augmented_flux_basis(build_topology(mesh))
-    original = build_face_current_basis(mesh, space)
+    topology = build_topology(mesh)
+    space = build_flux_basis(topology)
+    original = _face_basis(mesh, topology, flux_basis=space)
     rotation = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
     moved = TetraMesh(2 * mesh.vertices @ rotation.T + [3, 4, 5], mesh.tetrahedra)
-    scaled = build_face_current_basis(moved, space)
+    scaled = _face_basis(moved, topology, flux_basis=space)
     x = np.random.default_rng(3).normal(size=space.n_dofs)
     np.testing.assert_allclose(
         reconstruct_currents(scaled, x),
@@ -206,9 +267,10 @@ def test_orientation_permutation_and_geometric_scaling():
     shuffled = TetraMesh(
         mesh.vertices[order], inverse[mesh.tetrahedra[cell_order, ::-1]]
     )
-    shuffled_space = augmented_flux_basis(build_topology(shuffled))
+    shuffled_topology = build_topology(shuffled)
+    shuffled_space = build_flux_basis(shuffled_topology)
     assert shuffled_space.n_global == 1
-    shuffled_basis = build_face_current_basis(shuffled, shuffled_space)
+    shuffled_basis = _face_basis(shuffled, shuffled_topology, flux_basis=shuffled_space)
     a = np.vstack([operator.toarray() for operator in original.operators])
     b = np.vstack(
         [
@@ -225,43 +287,70 @@ def test_reject_nonmanifold_boundaries():
     vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [0, -1, 0], [0, 0, -1]]
     mesh = TetraMesh(vertices, [[0, 1, 2, 3], [0, 1, 4, 5]])
     with pytest.raises(ValueError, match="manifold"):
-        augmented_flux_basis(build_topology(mesh))
+        build_flux_basis(build_topology(mesh))
     vertices.append([-1, 0, 0])
     mesh = TetraMesh(vertices, [[0, 1, 2, 3], [0, 6, 4, 5]])
     with pytest.raises(ValueError, match="manifold"):
-        augmented_flux_basis(build_topology(mesh))
+        build_flux_basis(build_topology(mesh))
+
+
+@pytest.mark.parametrize("mesh", [cube_mesh(2), cube_mesh(3, omit=((1, 1, 1),))])
+def test_no_handles_needs_no_dense_solve(mesh, mocker):
+    mocker.patch(
+        "bfieldtools.volume.currents.svd", side_effect=AssertionError("unexpected SVD")
+    )
+    topology = build_topology(mesh)
+    mocker.patch(
+        "bfieldtools.volume.basis.cell_face_current_operators",
+        side_effect=AssertionError("unexpected face reconstruction"),
+    )
+    basis = build_cell_current_basis(mesh, topology, max_dense_entries=1)
+    assert topology.n_global == 0
+    assert basis.n_dofs > 0
 
 
 def test_dense_guard_and_invalid_tolerance():
     topology = build_topology(ring_mesh())
     with pytest.raises(ValueError, match="max_dense_entries"):
-        augmented_flux_basis(topology, max_dense_entries=1)
+        build_cell_current_basis(
+            mesh=ring_mesh(), topology=topology, max_dense_entries=1
+        )
     for rtol in (0, -1, 1, np.nan):
         with pytest.raises(ValueError, match="rtol"):
-            augmented_flux_basis(topology, rtol=rtol)
+            build_flux_basis(topology, rtol=rtol)
     for size in (0, 1.5, True):
         with pytest.raises(ValueError, match="max_dense_entries"):
-            augmented_flux_basis(topology, max_dense_entries=size)
+            build_flux_basis(topology, max_dense_entries=size)
 
 
 def test_reconstruction_rejects_invalid_fluxes_and_connectivity():
     mesh = cube_mesh(1)
     topology = build_topology(mesh)
-    space = augmented_flux_basis(topology)
+    space = build_flux_basis(topology)
     bad = space.fluxes.astype(float).tolil()
     bad[np.flatnonzero(topology.boundary_face_mask)[0], 0] = 1
     with pytest.raises(ValueError, match="boundary"):
-        build_face_current_basis(mesh, replace(space, fluxes=bad.tocsr()))
+        _face_basis(mesh, topology, flux_basis=replace(space, fluxes=bad.tocsr()))
     bad = space.fluxes.astype(float).tolil()
     bad[np.flatnonzero(~topology.boundary_face_mask)[0], 0] += 1
     with pytest.raises(ValueError, match="conserve"):
-        build_face_current_basis(mesh, replace(space, fluxes=bad.tocsr()))
+        _face_basis(mesh, topology, flux_basis=replace(space, fluxes=bad.tocsr()))
     bad = space.fluxes.astype(float)
     bad.data[0] = np.nan
     with pytest.raises(ValueError, match="finite"):
-        build_face_current_basis(mesh, replace(space, fluxes=bad))
+        _face_basis(mesh, topology, flux_basis=replace(space, fluxes=bad))
     with pytest.raises(ValueError, match="one row per face"):
-        build_face_current_basis(mesh, replace(space, fluxes=csr_matrix((1, 1))))
+        _face_basis(
+            mesh, topology, flux_basis=replace(space, fluxes=csr_matrix((1, 1)))
+        )
     shuffled = TetraMesh(mesh.vertices, mesh.tetrahedra[::-1])
     with pytest.raises(ValueError, match="connectivity"):
-        build_face_current_basis(shuffled, space)
+        _face_basis(shuffled, topology, flux_basis=space)
+    # Cell reordering leaves the sorted global face ordering unchanged, so
+    # the same flux columns can be reused with the new topology explicitly.
+    original = _face_basis(mesh, topology, flux_basis=space)
+    reordered = _face_basis(shuffled, build_topology(shuffled), flux_basis=space)
+    for actual, expected in zip(reordered.operators, original.operators):
+        np.testing.assert_allclose(
+            actual.toarray(), expected.toarray()[::-1], atol=1e-13
+        )

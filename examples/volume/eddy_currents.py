@@ -30,8 +30,7 @@ from scipy.linalg import cho_factor, cho_solve, eigh
 from bfieldtools.volume import (
     TetraMesh,
     TetraTopology,
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     inductance_matrix,
     load_example_tetra_mesh,
     loop_coupling,
@@ -165,8 +164,7 @@ def main():
     unit = load_example_tetra_mesh()
     mesh = TetraMesh(0.1 * unit.vertices, unit.tetrahedra)
     topology = TetraTopology.from_mesh(mesh)
-    gauge = TreeCotreeGauge.from_topology(topology)
-    basis = build_edge_current_basis(mesh, topology, gauge)
+    basis = build_cell_current_basis(mesh, topology)
     resistance = resistance_matrix(basis, 1e-8).toarray()
     print(
         f"Assembling inductance for {len(mesh.tetrahedra)} cells; this may take a few minutes.",

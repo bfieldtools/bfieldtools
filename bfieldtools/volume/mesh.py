@@ -71,23 +71,46 @@ class TetraMesh:
 
     Parameters
     ----------
-    vertices : array-like, shape (nvertices, 3)
+    vertices : array_like, shape (nvertices, 3)
         Vertex coordinates.
-    tetrahedra : integer array-like, shape (ncells, 4)
+    tetrahedra : array_like of int, shape (ncells, 4)
         Zero-based vertex indices. Negative orientations are corrected on a
         copy. Degenerate cells, duplicate cells, and nonconforming shared-face
         orientations are rejected.
     min_quality : float, default 0.01
         Minimum mean-ratio quality, in [0, 1]. Cells below this threshold
-        are rejected before any integration. Set zero explicitly to accept
-        slivers (the degeneracy check still applies).
+        are rejected before integration. Set zero explicitly to accept
+        slivers; the degeneracy check still applies.
+
+    Attributes
+    ----------
+    vertices : ndarray of float, shape (nvertices, 3)
+        Copied vertex coordinates, in the input length unit.
+    tetrahedra : ndarray of int, shape (ncells, 4)
+        Copied cell connectivity with corrected positive orientations.
+    volumes : ndarray of float, shape (ncells,)
+        Positive cell volumes, in cubed length units.
+    boundary_faces : ndarray of int, shape (nboundary_faces, 3)
+        Outward-oriented boundary triangles given by global vertex indices.
+    cell_centers : ndarray of float, shape (ncells, 3)
+        Cached cell centroids.
+    cell_radii : ndarray of float, shape (ncells,)
+        Cached radii of centroid-centered bounding spheres.
+    spatial_cell_order : ndarray of int, shape (ncells,)
+        Cached cell permutation grouping nearby centroids for integration.
+        Does not change connectivity or cell numbering.
+    cell_edge_vectors : ndarray of float, shape (ncells, 6, 3)
+        Cached directed edge vectors in `TETRA_EDGES` order.
+    cell_quality : ndarray of float, shape (ncells,)
+        Cached mean-ratio quality, equal to one for a regular tetrahedron
+        and tending to zero for slivers.
 
     Notes
     -----
-    Arrays are copied and made read-only. Validation checks local geometry and
-    face incidence, not arbitrary geometric overlaps or hanging nodes. Supplied
-    meshes must already be conforming. No meshing backend is needed to construct
-    this container.
+    Arrays are copied and made read-only. Validation checks local geometry
+    and face incidence, not arbitrary geometric overlaps or hanging nodes.
+    Supplied meshes must already be conforming. No meshing backend is needed
+    to construct this container.
     """
 
     vertices: NDArray[np.float64]

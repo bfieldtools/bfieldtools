@@ -8,8 +8,7 @@ from scipy.linalg import eigh
 
 from bfieldtools.volume import (
     TetraTopology,
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     load_example_tetra_mesh,
     loop_coupling,
     modal_response,
@@ -21,9 +20,7 @@ from .test_volume_topology import cube_mesh
 
 def basis_for(mesh):
     topology = TetraTopology.from_mesh(mesh)
-    return build_edge_current_basis(
-        mesh, topology, TreeCotreeGauge.from_topology(topology)
-    )
+    return build_cell_current_basis(mesh, topology)
 
 
 def loop():

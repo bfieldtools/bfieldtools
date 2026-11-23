@@ -155,14 +155,43 @@ def test_handle_needs_global_patterns():
     omit = tuple((1, 1, z) for z in range(3))
     topology = build_topology(cube_mesh(3, omit=omit))
     assert_zero(topology.divergence @ topology.curl)
-    with pytest.raises(ValueError, match="handles"):
-        tree_cotree_gauge(topology)
+    gauge = tree_cotree_gauge(topology)
+    assert topology.n_global == 1
+    assert np.linalg.matrix_rank(gauge.curl.toarray()) == gauge.n_dofs
+    di = topology.divergence[:, ~topology.boundary_face_mask].toarray()
+    assert di.shape[1] - np.linalg.matrix_rank(di) == gauge.n_dofs + 1
 
 
-def test_cavity_needs_additional_gauge_constraints():
-    topology = build_topology(cube_mesh(3, omit=((1, 1, 1),)))
-    with pytest.raises(ValueError, match="cavities"):
-        tree_cotree_gauge(topology)
+@pytest.mark.parametrize("omit", [((1, 1, 1),), ((1, 1, 1), (3, 3, 3))])
+def test_cavity_tree_constraints_remove_all_zero_current_potentials(omit):
+    topology = build_topology(cube_mesh(5, omit=omit))
+    gauge = tree_cotree_gauge(topology)
+    ninterior = np.count_nonzero(
+        topology.active_vertex_mask & ~topology.boundary_vertex_mask
+    )
+    assert len(gauge.tree_edges) == ninterior + len(omit)
+    assert topology.n_global == 0
+    assert np.linalg.matrix_rank(gauge.curl.toarray()) == gauge.n_dofs
+    di = topology.divergence[:, ~topology.boundary_face_mask].toarray()
+    assert gauge.n_dofs == di.shape[1] - np.linalg.matrix_rank(di)
+    assert_zero(topology.divergence @ gauge.curl)
+    assert_zero(gauge.curl[topology.boundary_face_mask])
+    # All boundary-compatible scalar gradients are gauged: interior nodal
+    # values plus one independent constant on each cavity boundary. Each
+    # boundary has its own constant, rather than a shared contracted root.
+    from bfieldtools.volume.topology import _boundary_components
+
+    labels, nboundary, _ = _boundary_components(topology)
+    nodal = np.zeros((topology.n_vertices, ninterior + nboundary - 1))
+    interior = np.flatnonzero(
+        topology.active_vertex_mask & ~topology.boundary_vertex_mask
+    )
+    nodal[interior, np.arange(ninterior)] = 1
+    for component in range(1, nboundary):
+        nodal[labels == component, ninterior + component - 1] = 1
+    gradients = topology.gradient @ nodal
+    np.testing.assert_array_equal(gradients[topology.boundary_edge_mask], 0)
+    assert np.linalg.matrix_rank(gradients[gauge.tree_edges]) == len(gauge.tree_edges)
 
 
 def test_nonmanifold_boundary_is_rejected():

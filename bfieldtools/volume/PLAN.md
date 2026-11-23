@@ -28,7 +28,7 @@ or constant per tetrahedron, permeability μ₀, and magnetoquasistatic dynamics
 The current approximation is constant per tetrahedron with matching normal
 components and zero boundary leakage. In the local edge-curl space, the
 equivalent magnetization **T** is a lowest-order Nédélec field with zero
-tangential boundary trace; the solid-ball gauge uses a tree–cotree construction.
+tangential boundary trace; a boundary-aware tree–cotree gauge removes its redundancy.
 Complete flux bases additionally represent handle-spanning currents that do not
 admit this boundary-zero potential representation.
 
@@ -36,7 +36,7 @@ admit this boundary-zero potential representation.
 | --- | --- | --- |
 | Geometry (`mesh.py`) | Validated array container, oriented cells/boundary, volumes, quality, PyVista conversion, bundled sphere | Input arrays must already be geometrically conforming; no overlap/self-intersection/hanging-node detection |
 | Meshing (`mesh.py`) | Optional TetGen adapter for one closed outward connected surface, including handles; sphere and torus checks | No cavities, multiple solids, labels, material interfaces, or local size fields; maximum volume is a target |
-| Topology (`topology.py`, `currents.py`) | Incidence operators, solid-ball tree–cotree gauge, stacked-nullspace local-curl/global decomposition for handles and cavities | Augmented decomposition uses size-limited dense QR/SVD; original tree gauge remains solid-ball only; conforming manifold input required |
+| Topology (`topology.py`, `currents.py`) | Incidence operators, cavity-aware tree–cotree gauge and unified augmented builder for handles and cavities | Local construction is sparse; handles require size-limited dense SVD; conforming manifold input required |
 | Current representation (`basis.py`) | General cell-current operators, edge-curl and conserved face-flux builders, real/complex and multiple-field reconstruction | No public potential/dipole-density reconstruction; global coefficients have Euclidean flux normalization rather than specified cut normalization |
 | Resistance (`impedance.py`) | Exact sparse weighted Gram assembly | Scalar resistivity only |
 | Inductance (`integrals.py`, `impedance.py`) | Fixed analytic self/touching integration, direct quadrature elsewhere, reciprocal streamed blocks, cached geometry, dense basis matrix | No adaptive error estimator; no general exact pair evaluator, spatial adaptivity, compression, or matrix-free solve |
@@ -44,9 +44,9 @@ admit this boundary-zero potential representation.
 | Excitation/evolution (`dynamics.py`) | External polygonal-loop coupling and prescribed-drive modal integration | No general excitation API or coupled source-circuit dynamics; wires must remain outside the conductor |
 
 The distinction between the meshing adapter and topology support matters:
-multiple supplied solid-ball meshes already work with the gauge, even though the
+supplied meshes with cavities, handles, and multiple solids work with the builder, even though the
 adapter cannot generate multiple solids in one call. Conservation and boundary
-conditions are guaranteed by the edge construction, not by arbitrary operators
+conditions are guaranteed by the complete flux construction, not by arbitrary operators
 passed to `CellCurrentBasis`.
 
 ## Next milestone: physical accuracy
@@ -75,8 +75,8 @@ Acceptance criteria and current evidence are in [VALIDATION.md](VALIDATION.md).
 
 ## Subsequent extensions
 
-- **General topology:** replace the dense augmented reference with sparse
-  cavity-compatible gauge selection and stacked nullspace extraction; add cut-normalized
+- **General topology:** replace dense global-mode SVD with sparse
+  stacked nullspace extraction; add cut-normalized
   global coefficients. The augmented stacked-nullspace reference builder
   already supports supplied meshes with handles and cavities.
   The [joint surface/volume plan](../TOPOLOGY_PLAN.md) specifies the methods,

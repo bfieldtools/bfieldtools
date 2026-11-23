@@ -13,8 +13,7 @@ from bfieldtools.volume import (
     CellCurrentBasis,
     TetraMesh,
     TetraTopology,
-    TreeCotreeGauge,
-    build_edge_current_basis,
+    build_cell_current_basis,
     inductance_matrix,
     resistance_matrix,
     tetrahedron_interaction_block,
@@ -33,9 +32,7 @@ def simple_tetrahedron():
 
 def basis_for(mesh):
     topology = TetraTopology.from_mesh(mesh)
-    return build_edge_current_basis(
-        mesh, topology, TreeCotreeGauge.from_topology(topology)
-    )
+    return build_cell_current_basis(mesh, topology)
 
 
 def triangle_rule(order):

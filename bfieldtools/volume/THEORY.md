@@ -384,8 +384,8 @@ eigenproblem. The volume gradient freedom is larger than the single additive
 constant of a scalar surface stream function; deleting one coefficient is
 usually insufficient.
 
-The implemented solver unknowns are **gauge-fixed independent edge coefficients**.
-For each solid-ball conductor, the implementation uses a boundary-compatible **tree gauge**:
+The local solver unknowns are **gauge-fixed independent edge coefficients**.
+The implementation uses a boundary-compatible **tree gauge**:
 choose a suitable spanning tree and use the nodal potential $\psi_h$ to set its
 edge coefficients to zero. On an unconstrained connected mesh, this follows by
 solving $\psi_j-\psi_i=-t_{ij}$ successively along the tree. With boundary
@@ -404,9 +404,8 @@ $$
 Thus the retained coefficient measures current through a surface spanning that
 contour. After enforcing boundary conditions and removing the full zero-current
 freedom, these coefficients uniquely parametrize the represented current density.
-Assemble $R$ and $M$ directly in this independent edge basis. For conductors with
-handles, also address curl-free freedoms beyond scalar gradients and include the
-required global current patterns, as discussed below. Face fluxes
+Assemble $R$ and $M$ in this independent local basis and, for conductors with
+handles, include the required global current patterns as discussed below. Face fluxes
 serve as reconstruction and validation tools; they need not be solver unknowns.
 
 ### Face basis functions reconstruct the same volume currents
@@ -512,7 +511,8 @@ $$
 because the face-connectivity divergence has one redundant balance equation per
 connected conductor. To construct the basis, restrict the curl incidence to
 interior faces and interior edges, giving $C_i$ with $D_i C_i=0$. Select independent
-columns $C_{\mathrm{ind}}$ by pivoted QR, then solve the stacked nullspace problem
+columns $C_{\mathrm{ind}}$ using the boundary-aware tree gauge, then, if handles
+exist, solve the stacked nullspace problem
 
 $$
 \begin{bmatrix}D_i\\C_i^\mathsf{T}\end{bmatrix}H=0,
@@ -527,12 +527,22 @@ geometry-weighted discrete harmonic representatives with the same dimension.
 Elementwise curl alone cannot select these modes: RT0 fields already have zero
 curl inside each tetrahedron, while tangential jumps remain possible.
 
-`augmented_flux_basis(topology)` implements the identity-metric stack with a
-size-limited dense QR/SVD solve. The stack itself is sparse; large-mesh sparse
-nullspace extraction remains future work. Rank selection removes cavity gauge
-redundancy without changing the original solid-ball tree gauge.
-`build_face_current_basis(mesh, flux_basis)` reconstructs the resulting space as
-constant cell currents for the existing assembly and dynamics APIs.
+`build_flux_basis(topology)` provides a complete face-flux reference. Its
+local construction contracts each connected boundary surface separately and
+uses a spanning forest on the quotient graph. With $N_b$ boundary components
+and $N_c$ conductors, it fixes $N_{\mathrm{interior\ vertices}}+N_b-N_c$ tree
+edges. The extra $N_b-N_c$ constraints remove cavity-related potential gradients.
+The remaining original edge curls are independent without numerical QR.
+The number of missing global modes equals the sum of boundary genera.
+If it is zero, construction stays sparse and no SVD is performed. Otherwise,
+the identity-metric stack uses size-limited dense SVD; a large-mesh sparse
+nullspace solver remains future work.
+`build_cell_current_basis(mesh, topology)` is the main construction path. It
+evaluates the selected edge curls directly as Cartesian cell currents and
+reconstructs only the appended global face-flux modes with RT0. This avoids
+converting local currents through the complete face-flux space. For a custom
+conserved flux space, `cell_face_current_operators` supplies RT0 component
+operators that can be wrapped in `CellCurrentBasis`.
 
 The appended patterns span the relative cohomology quotient
 $\ker D_i / \operatorname{im} C_i$, with $C_i$ restricted to interior faces and

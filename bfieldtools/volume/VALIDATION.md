@@ -14,7 +14,7 @@ The five volume test modules passed together during this documentation audit:
 | Implementation | Evidence | What it establishes |
 | --- | --- | --- |
 | [`mesh.py`](mesh.py) | [`test_volume_mesh.py`](../../tests/test_volume_mesh.py) | Orientation, volumes, quality, local incidence, invalid input/backend handling; optional TetGen sphere/torus boundary and volume preservation and refinement; torus tunnel and global-mode count; rejection of disconnected/cavity boundaries |
-| [`topology.py`](topology.py) | [`test_volume_topology.py`](../../tests/test_volume_topology.py) | Incidence identities, physical face-flux signs, zero boundary flux, independent and complete cotree currents against the conserved face-flux space; disconnected solid balls; rejection of handles/cavities/nonmanifold boundaries |
+| [`topology.py`](topology.py) | [`test_volume_topology.py`](../../tests/test_volume_topology.py) | Incidence identities, physical face-flux signs, zero boundary flux, independent and complete cotree currents against the conserved face-flux space; disconnected solids, cavities and handles; cavity boundary-constant gauge removal; rejection of nonmanifold boundaries |
 | [`basis.py`](basis.py), [`impedance.py`](impedance.py) resistance | [`test_volume_resistance.py`](../../tests/test_volume_resistance.py) | Analytic cube-loop resistance; Joule loss and bilinear forms against independent barycentric reconstruction; current continuity; material and length scaling; complex/multiple coefficient fields; basis/layout contracts |
 | [`integrals.py`](integrals.py), [`impedance.py`](impedance.py) inductance | [`test_volume_inductance.py`](../../tests/test_volume_inductance.py) | Independent point/self/pair integral references; touching/near/far cells; rigid motions and scaling; blocked versus dense contraction; energy; basis-invariant generalized modes and metric checks; fixed-order contact dispatch and independent high-order references |
 | [`dynamics.py`](dynamics.py) | [`test_volume_dynamics.py`](../../tests/test_volume_dynamics.py) | Independent wire-kernel/coupling integration, orientation and intersection rejection, analytic ramp/free-decay solutions, modal energy balance, and bundled-mesh contract |
@@ -35,20 +35,28 @@ current conservation nor independence.
 `test_volume_currents.py` checks the stacked-nullspace augmented
 construction on solid balls, a solid ring, an enclosed cavity, a two-handle
 solid, a solid with both a handle and a cavity, disconnected rings with an unused
-vertex, a thin two-handle slab with a wide stack, and a single tetrahedron. It
-checks independence and completeness against the full conserved-flux space,
-and integrates the
-reconstructed Cartesian current through every cell face. The ring's global
+vertex, disconnected cavities, a thin two-handle slab with a wide stack, and a
+single tetrahedron. It checks independence and completeness against the full
+conserved-flux space, and integrates reconstructed Cartesian current through
+every cell face. The ring's global
 mode has nonzero cross-sectional cut flux; all local curl columns have zero
 net cut flux. A cavity adds no handle mode.
 
 Resistance, inductance, generalized decay rates, and external-loop coupling
 agree under change of basis against an independently constructed full
-divergence-nullspace ring basis. Tests cover complex coefficients, energy, permutations/orientations, geometric scaling,
+divergence-nullspace ring basis. Tests cover complex coefficients, energy,
+permutations/orientations, geometric scaling,
 nonmanifold edge/vertex rejection, invalid supplied fluxes, and the dense size
 guard. These establish algebraic completeness and assembly compatibility, not
-spatial convergence of a torus response. The original tree gauge still rejects
-handles and cavities by design; callers use the augmented constructor instead.
+spatial convergence of a torus response. The augmented constructor uses the
+cavity-aware tree gauge for all local curls and appends SVD modes only for handles. Tests assert that balls and
+cavity-only solids skip dense SVD and face reconstruction, even with a tiny
+dense-allocation limit.
+A standalone global-mode test verifies that extraction works without constructing
+a local gauge. Builder tests cover direct topology input, forwarding of SVD
+settings, and equivalence of direct local-edge/global construction to full
+face-flux RT0 reconstruction. The torus example independently checks physical
+face-flux continuity, cell conservation, and boundary leakage.
 
 Run the backend-independent example with
 `uv run --locked python examples/volume/global_currents.py`; append `--show`

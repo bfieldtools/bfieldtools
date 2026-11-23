@@ -2,13 +2,13 @@
 
 from .mesh import TetraMesh, tetrahedralize, load_example_tetra_mesh
 from .dynamics import loop_coupling, modal_response
-from .currents import ConservedFluxBasis, augmented_flux_basis
+from .currents import ConservedFluxBasis, build_flux_basis
 from .basis import (
     CellCurrentBasis,
     build_edge_current_basis,
-    build_face_current_basis,
+    build_cell_current_basis,
+    cell_face_current_operators,
     cell_current_operators,
-    cell_edge_current_vectors,
     reconstruct_currents,
 )
 from .impedance import inductance_matrix, resistance_matrix
@@ -44,11 +44,11 @@ __all__ = [
     "tree_cotree_gauge",
     "CellCurrentBasis",
     "ConservedFluxBasis",
-    "augmented_flux_basis",
-    "build_face_current_basis",
+    "build_flux_basis",
+    "build_cell_current_basis",
+    "cell_face_current_operators",
     "build_edge_current_basis",
     "cell_current_operators",
-    "cell_edge_current_vectors",
     "reconstruct_currents",
     "resistance_matrix",
     "inductance_matrix",

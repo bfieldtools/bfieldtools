@@ -11,10 +11,10 @@ delegate to those functions.
 | Container | Stores | Responsibility |
 | --- | --- | --- |
 | `TetraMesh` | Coordinates, oriented cells, volumes, boundary triangles, cached geometry | Geometry and cell ordering |
-| `TetraTopology` | Ordered cell indices, vertex count, edge/face connectivity, signs, boundary masks, cached incidence matrices | Geometry-independent discrete topology |
+| `TetraTopology` | Ordered cell indices, vertex count, edge/face connectivity, signs, boundary masks, cached incidence matrices and boundary analysis | Geometry-independent discrete topology |
 | `TreeCotreeGauge` | Tree and retained edges, coefficient prolongation, reduced face-flux map | A particular independent coefficient selection |
 | `CellCurrentBasis` | Mesh and three real CSR component operators | Piecewise-constant Cartesian current representation for numerical assembly |
-| `ConservedFluxBasis` | Topology, oriented face-flux columns, optional local/global metadata | Geometry-independent complete current construction |
+| `ConservedFluxBasis` | Oriented face-flux columns, optional local/global metadata | Geometry-independent complete current construction |
 
 `TetraTopology` retains no vertex coordinates or mesh reference. Its cell-index
 array shares the mesh's read-only connectivity. It can be reused for a translated,
@@ -30,24 +30,40 @@ reconstruction never traverse a topology/gauge object chain.
 
 ```python
 topology = TetraTopology.from_mesh(mesh)
-gauge = TreeCotreeGauge.from_topology(topology)
-basis = build_edge_current_basis(mesh, topology, gauge)
+basis = build_cell_current_basis(mesh, topology)
 
 R = resistance_matrix(basis, resistivity)
 J = reconstruct_currents(basis, coefficients)
 ```
 
-The edge builder is the meeting point of geometry, topology, and gauge. It
-validates that geometry and topology have identical cell ordering, then builds
-component operators from the selected edges. It does not select a gauge silently.
-The lower-level `cell_current_operators(mesh, topology, retained_edges)` accepts
-an ordered edge selection without knowing how it was chosen.
+`build_cell_current_basis(mesh, topology)` is the single entry point for balls,
+cavities, handles, and disconnected combinations. It builds local Cartesian
+currents directly from cotree edge curls, reconstructs only the global
+face-flux modes with RT0, and appends their component operators. The options
+`rtol` and `max_dense_entries` control global-mode SVD. No complete face-flux
+basis is constructed along this path.
 
-This replaces the earlier `EdgeCurrentBasis.from_topology(topology)` API. The
-edge construction now returns a general `CellCurrentBasis`; callers keep topology
-and gauge separately when they need face fluxes or edge-coefficient interpretation.
-Operators are computed once during construction and retained directly, rather
-than retaining all construction inputs for a lazy computation.
+For diagnostics or a custom conserved flux space, the lower-level
+`cell_face_current_operators` reconstructs arbitrary supplied face columns:
+
+```python
+flux_basis = build_flux_basis(topology)
+basis = CellCurrentBasis(
+    mesh, cell_face_current_operators(mesh, topology, flux_basis.fluxes)
+)
+```
+
+The flux container retains no topology. Its rows must follow the separately
+supplied topology's face ordering and orientations, and that topology must
+match the mesh's ordered connectivity. `build_flux_basis` supplies a complete
+face-flux reference with the same coefficient ordering as the main builder.
+
+The lower-level `tree_cotree_gauge` and `build_edge_current_basis` remain available
+for explicit local-edge construction and diagnostics. The gauge supports all
+these topologies, but its local curls alone omit `topology.n_global` handle modes.
+`cell_current_operators(mesh, topology, retained_edges)` accepts an ordered edge
+selection without knowing how it was chosen. Callers keep construction metadata
+separately; the resulting `CellCurrentBasis` retains only geometry and operators.
 
 Alternative constructors can provide operators directly:
 
@@ -65,39 +81,47 @@ must be established by the construction algorithm, not inferred from matrix shap
 
 ```python
 from bfieldtools.volume import (
-    augmented_flux_basis, build_face_current_basis,
+    build_cell_current_basis,
 )
 
 # Independent local edge curls followed by explicit global modes:
-flux_basis = augmented_flux_basis(topology)
-basis = build_face_current_basis(mesh, flux_basis)
+basis = build_cell_current_basis(mesh, topology)
 ```
 
-The augmented builder assembles the sparse stack `[D_i; C_i.T]`, with divergence
-restricted to interior faces and curl restricted to interior faces/edges. Its
-right nullspace supplies all missing global modes; pivoted QR selects independent
-local curl columns. No cycle basis is constructed. The identity face-flux metric
-keeps this construction geometry-independent; these are not RT0 mass-weighted
-harmonic representatives.
+Internally, the builder composes three steps:
 
-The reference solve uses dense QR/SVD and refuses dense inputs or the square
-right-singular-vector workspace above `max_dense_entries` (default four million
-entries each, not a total-memory bound). A sparse nullspace solver remains
-future work. No meshing backend is required. The existing `tree_cotree_gauge`
-remains a solid-ball-only fast path with its previous selection and rejection
-behavior.
+1. `tree_cotree_gauge` contracts each connected boundary surface to its own root
+   and selects a spanning forest joining these roots and interior vertices.
+   Setting its tree-edge potentials to zero removes interior nodal gradients
+   and the additional gauge freedom from each cavity. Remaining cotree edges
+   supply independent original local curls without QR or numerical rank selection.
+2. `cell_current_operators` evaluates those local edge curls directly in each
+   cell, using opposing edge vectors and cell volumes.
+3. `_global_fluxes` depends only on topology and extracts the right nullspace
+   of the sparse stack `[D_i; C_i.T]`. Only these global columns pass through
+   `cell_face_current_operators` for RT0 reconstruction before appending.
+   It runs only if the sum of boundary genera is nonzero. The global count is
+   checked against `topology.n_global`, independently of the gauge. The identity
+   face-flux metric keeps these representatives geometry-independent; they are
+   not RT0 mass-weighted.
+
+Balls and cavity-only solids use sparse edge construction throughout and skip
+face reconstruction. For handles,
+SVD refuses a dense stack or square right-singular-vector workspace above
+`max_dense_entries` (default four million entries each, not a total-memory bound).
+A sparse nullspace solver remains future work. No meshing backend is required.
 
 `flux_basis.fluxes` maps coefficients to all globally oriented face fluxes.
-The augmented builder exposes `local_edges` and `n_global`: local curl columns
+The reference flux builder exposes `local_edges` and `n_global`: local curl columns
 come first, followed by Euclidean orthonormal global face-flux columns. A global
 coefficient is not automatically the net current through a user-chosen cut.
 The example `examples/volume/global_currents.py` demonstrates cut normalization.
 
-Face reconstruction checks ordered connectivity, finite real fluxes,
+The lower-level face reconstruction checks ordered connectivity, finite real fluxes,
 conservation, and zero boundary leakage, then uses RT0 reconstruction at cell
 centroids. The result retains only mesh and Cartesian operators, like the edge
 builder. Existing resistance, inductance, loop coupling, and modal evolution
-work with either complete basis and include all local/global cross terms.
+work with the complete basis and include all local/global cross terms.
 The TetGen adapter accepts one connected boundary, including handles, so a torus
 surface can be passed directly to `tetrahedralize`. Cavity meshing and surface
 current extensions remain separate work. The complete meshing-to-transient

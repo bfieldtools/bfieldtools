@@ -1,17 +1,21 @@
 # Plan: complete volume and surface current spaces
 
-Status: volume reference methods are implemented; surface support and the sparse
-local/global decomposition remain planned. This plan
+Status: volume methods are implemented with a sparse cavity-aware local gauge;
+surface support and sparse global-mode extraction remain planned. This plan
 extends the volume [roadmap](volume/PLAN.md) and the existing surface
 stream-function construction. Both cases must support handles, even though
 closed surfaces such as a torus are uncommon in present surface workflows.
 
-Implemented volume APIs: `augmented_flux_basis` supplies a size-limited dense
-stacked-nullspace decomposition into independent interior edge curls and global
-modes; `build_face_current_basis` reconstructs the fluxes for impedance and
-dynamics assembly. Cavity gauge redundancy is removed by rank selection. The TetGen adapter accepts handles and the torus
-eddy-current example includes excitation and decay. A general cut-normalization
-API, sparse augmented construction, and cavity meshing remain planned. See
+Implemented volume APIs: `build_cell_current_basis(mesh, topology)` constructs
+the complete current space in one call. A sparse boundary-aware tree gauge
+selects independent local edges and removes cavity redundancy. Local currents
+come directly from edge curls; SVD of the divergence/transpose-curl stack
+supplies global modes only if handles exist. Only the global face columns are
+reconstructed with RT0. `cell_face_current_operators` supports custom face-flux
+spaces, and `build_flux_basis` supplies a complete face-flux reference.
+The TetGen adapter accepts handles,
+and the torus eddy-current example includes excitation and decay. A general cut-normalization
+API, sparse global-mode extraction, and cavity meshing remain planned. See
 [ARCHITECTURE.md](volume/ARCHITECTURE.md#handles-and-cavities) for usage and
 [VALIDATION.md](volume/VALIDATION.md#complete-current-spaces-on-handles-and-cavities)
 for current evidence. The delivery sequence below remains the design target;
@@ -92,14 +96,15 @@ directly from the sparse divergence/transpose-curl stack.
 Let C_i be C restricted to interior faces and interior edges. Boundary edge
 potential coefficients remain zero. It satisfies D_i C_i = 0.
 
-1. Select independent columns of C_i, initially with rank-revealing algebra.
-   Extend the tree-cotree construction to account for cavity-induced kernel
-   modes; removing only gradients of zero-boundary nodal potentials is not
-   sufficient. Potentials constant at different values on different boundary
-   components can produce additional curl-free relative edge fields.
+1. Select independent columns of C_i using a spanning forest after contracting
+   each connected boundary surface to its own root. One tree edge is removed
+   per interior vertex and one extra per cavity. Boundary-constant nodal
+   potentials with different values on different surfaces are thereby gauged
+   along with interior nodal gradients; no numerical QR is required.
 2. Extract H_v representing ker(D_i) / im(C_i). For a Euclidean reference solve
    the right nullspace of the sparse stack [D_i; C_i^T]. The current reference
-   uses dense SVD with a size guard; sparse nullspace extraction remains planned.
+   uses dense SVD with a size guard only when boundary genera predict handles.
+   Balls and cavity-only solids skip SVD. Sparse nullspace extraction remains planned.
    This enforces D_i H_v = 0 and C_i^T H_v = 0 with the identity flux metric.
    RT0 mass weighting can later replace C_i^T by C_i^T W.
    This is relative second cohomology, whose
@@ -186,7 +191,7 @@ The same restriction applies to volume magnetization/potential diagnostics.
 Build reusable connectivity and boundary-component utilities for both
 dimensions. Keep the stacked operators sparse and compute only the small
 nullspace, with residual and dimension checks and explicit rank tolerances.
-Use sparse cavity-compatible selection of independent local curls. Sparse
+Local curls already use sparse cavity-compatible tree selection. Sparse
 constrained metric solves can improve representatives when needed.
 
 Keep connectivity and incidence operators geometry-independent. Reconstruct

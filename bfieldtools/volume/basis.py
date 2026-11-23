@@ -7,29 +7,45 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.sparse import coo_matrix, csr_matrix, isspmatrix_csr
+from scipy.sparse import coo_matrix, csr_matrix, hstack, isspmatrix_csr
 
+from .currents import _global_fluxes
 from .mesh import TETRA_EDGES, TetraMesh
+from .topology import tree_cotree_gauge
 
 if TYPE_CHECKING:
-    from .currents import ConservedFluxBasis
     from .topology import TetraTopology, TreeCotreeGauge
 
 
 @dataclass(frozen=True, eq=False)
 class CellCurrentBasis:
-    """A piecewise-constant current space on an ordered tetrahedral mesh.
+    """Piecewise-constant currents on an ordered tetrahedral mesh.
 
-    Each real CSR operator maps coefficients to one Cartesian current-density
-    component in every cell; all have shape (ncells, n_dofs). Rows follow
-    mesh.tetrahedra exactly. With coefficients in A and coordinates in metres,
-    operators have units 1/m².
+    Attributes
+    ----------
+    mesh : TetraMesh
+        Geometry and cell ordering used by the current operators.
+    operators : tuple of scipy.sparse.csr_matrix
+        Three real, finite matrices mapping coefficients to the x, y, and z
+        current-density components. Each has shape (ncells, n_dofs), with
+        rows following `mesh.tetrahedra`. For coordinates in metres and
+        coefficients in amperes, operator entries have units of 1/m².
+    n_dofs : int
+        Number of coefficient columns, derived from the operator shapes.
 
-    The container holds geometry and operators without topology or gauge
-    metadata. It checks layout and real finite values. Conservation, boundary
+    See Also
+    --------
+    build_cell_current_basis : Build complete cell currents from mesh and topology.
+    build_edge_current_basis : Construct local currents from a chosen edge gauge.
+
+    Notes
+    -----
+    The container retains geometry and operators without topology or gauge
+    metadata. It checks layout and real finite values; conservation, boundary
     conditions, and independence are responsibilities of the construction
-    algorithm; build_edge_current_basis supplies these for the supported gauge.
-    Frozen fields prevent reassignment; sparse storage remains mutable.
+    algorithm. `build_cell_current_basis` constructs the complete current
+    space. Frozen fields prevent reassignment; sparse matrix
+    storage remains mutable.
     """
 
     mesh: TetraMesh
@@ -62,6 +78,8 @@ def build_edge_current_basis(
 ) -> CellCurrentBasis:
     """Build cell-current operators from an explicitly chosen edge gauge.
 
+    This supplies local curls only when the topology has handles.
+    Use build_cell_current_basis(mesh, topology) for the full space.
     Mesh and topology must have identical ordered connectivity. The result does
     not retain topology or gauge; keep those separately for flux interpretation.
     """
@@ -77,19 +95,81 @@ def _check_connectivity(mesh: TetraMesh, topology: TetraTopology) -> None:
         raise ValueError("mesh and topology must have identical ordered connectivity")
 
 
-def build_face_current_basis(
-    mesh: TetraMesh, flux_basis: ConservedFluxBasis
+def build_cell_current_basis(
+    mesh: TetraMesh,
+    topology: TetraTopology,
+    *,
+    rtol: float = 1e-10,
+    max_dense_entries: int = 4_000_000,
 ) -> CellCurrentBasis:
-    """Reconstruct conserved face fluxes as constant Cartesian cell currents.
+    """Build local edge-curl currents and append global harmonic currents.
 
-    Accepts conserved face-flux bases, including handles and cavities.
-    Checks connectivity, conservation, and zero boundary flux; independence is
-    established by the flux-basis constructor. Geometry and flux signs meet only
-    here. The returned basis works with existing impedance/dynamics functions.
+    Parameters
+    ----------
+    mesh : TetraMesh
+        Geometry used to construct constant Cartesian cell currents.
+    topology : TetraTopology
+        Connectivity and orientations, matching the mesh's ordered cells.
+    rtol : float, default 1e-10
+        Relative SVD rank tolerance for global-mode extraction.
+    max_dense_entries : int, default 4000000
+        Dense-allocation limit for global-mode extraction.
+
+    Returns
+    -------
+    CellCurrentBasis
+        Independent local edge curls followed by global harmonic currents.
+        Retains only the mesh and Cartesian current operators.
+
+    Notes
+    -----
+    A cavity-aware cotree gauge selects the local edges. Their currents are
+    constructed directly from the edge-curl formula. Only global face-flux
+    modes are reconstructed with RT0 and appended. Balls and cavity-only
+    solids need no face reconstruction or dense SVD. For handles, the SVD
+    uses the identity face-flux metric and remains a size-limited dense solve.
     """
-    topology = flux_basis.topology
     _check_connectivity(mesh, topology)
-    fluxes = flux_basis.fluxes
+    gauge = tree_cotree_gauge(topology)
+    global_fluxes = _global_fluxes(
+        topology, rtol=rtol, max_dense_entries=max_dense_entries
+    )
+    local = cell_current_operators(mesh, topology, gauge.retained_edges)
+    if global_fluxes.shape[1] == 0:
+        return CellCurrentBasis(mesh, local)
+    harmonic = cell_face_current_operators(mesh, topology, global_fluxes)
+    operators = tuple(hstack((a, b), format="csr") for a, b in zip(local, harmonic))
+    return CellCurrentBasis(mesh, operators)
+
+
+def cell_face_current_operators(
+    mesh: TetraMesh, topology: TetraTopology, fluxes: csr_matrix
+) -> tuple[csr_matrix, csr_matrix, csr_matrix]:
+    """Reconstruct conserved face columns as Cartesian current operators.
+
+    Parameters
+    ----------
+    mesh : TetraMesh
+        Geometry used for RT0 reconstruction.
+    topology : TetraTopology
+        Connectivity and orientations matching the mesh's ordered cells.
+    fluxes : scipy.sparse.csr_matrix, shape (nfaces, n_dofs)
+        Real conserved flux columns, with zero boundary rows. Rows must
+        follow `topology.faces` and its orientations.
+
+    Returns
+    -------
+    tuple of scipy.sparse.csr_matrix
+        Three component operators, each with shape (ncells, n_dofs).
+
+    Notes
+    -----
+    Validates connectivity, finite values, conservation, and boundary flux.
+    Independence of supplied columns is the caller's responsibility. This
+    lower-level reconstruction supports global modes and custom flux spaces;
+    use `build_cell_current_basis` for complete currents in all geometries.
+    """
+    _check_connectivity(mesh, topology)
     if not isspmatrix_csr(fluxes) or fluxes.shape[0] != len(topology.faces):
         raise ValueError("fluxes must be a CSR matrix with one row per face")
     if np.iscomplexobj(fluxes.data) or not np.all(np.isfinite(fluxes.data)):
@@ -131,24 +211,7 @@ def build_face_current_basis(
         operator = (reconstruction @ fluxes).tocsr()
         operator.eliminate_zeros()
         operators.append(operator)
-    return CellCurrentBasis(mesh, tuple(operators))
-
-
-def cell_edge_current_vectors(
-    mesh: TetraMesh, topology: TetraTopology
-) -> NDArray[np.float64]:
-    """Cartesian edge-current vectors in each cell, shape (ncells, 6, 3).
-
-    Entry [T,n] is the curl of the GLOBAL function for topology.cell_edges[T,n].
-    With local ordering (01,02,03,23,31,12), it is the opposing directed edge
-    divided by 3V, multiplied by the potential edge's local-to-global sign.
-    """
-    _check_connectivity(mesh, topology)
-    return (
-        mesh.cell_edge_vectors[:, (np.arange(6) + 3) % 6]
-        * topology.cell_edge_signs[:, :, None]
-        / (3 * mesh.volumes[:, None, None])
-    )
+    return tuple(operators)
 
 
 def cell_current_operators(

@@ -69,9 +69,33 @@ def _cell_indices(mesh: TetraMesh, cells: ArrayLike | None) -> NDArray[np.int64]
 
 @dataclass(frozen=True)
 class _SourceGeometry:
-    """Normalized source geometry shared by all potential evaluations.
+    """Normalized source geometry shared by potential evaluations.
 
-    take() selects matching source arrays for a cell block or neighbor group.
+    Attributes
+    ----------
+    centers : ndarray of float, shape (nsources, 3)
+        Physical source-cell centroids.
+    scales : ndarray of float, shape (nsources,)
+        Centroid-centered bounding radii used to normalize coordinates.
+    faces : ndarray of float, shape (nsources, 4, 3, 3)
+        Normalized face vertices in outward `TETRA_FACES` order.
+    edges : ndarray of float, shape (nsources, 4, 3, 3)
+        Normalized directed edges opposite each face vertex, in the order
+        used by the potential formula.
+    normals : ndarray of float, shape (nsources, 4, 3)
+        Outward unit normals of the source faces.
+    vertices : ndarray of float, shape (nsources, 4, 3)
+        Source vertices translated by `centers` and divided by `scales`.
+    volumes : ndarray of float, shape (nsources,)
+        Physical source-cell volumes, before normalization.
+    far_points : ndarray of float, shape (nsources, npoints, 3)
+        Cached normalized quadrature points for the far-field fallback.
+
+    Notes
+    -----
+    Construct with `from_mesh`. The `take` method selects matching arrays
+    for a cell block or neighbor group. Frozen fields prevent reassignment;
+    array storage remains mutable.
     """
 
     centers: NDArray
@@ -223,7 +247,30 @@ def _evaluate_potential(
 
 @dataclass(frozen=True)
 class _CellIntegrals:
-    """Prepared rules and source geometry, reused across streamed cell blocks."""
+    """Prepared quadrature and source geometry for streamed cell blocks.
+
+    Attributes
+    ----------
+    tetrahedra : ndarray of int, shape (ncells, 4)
+        Selected cell connectivity, retaining global vertex indices.
+    sources : _SourceGeometry
+        Source geometry in the same selected-cell order.
+    regular_offsets : ndarray of float, shape (ncells, nregular, 3)
+        Physical quadrature-point offsets from cell centroids for regular
+        cell-pair integration.
+    regular_weights : ndarray of float, shape (nregular,)
+        Regular quadrature weights, summing to one.
+    touching_points : ndarray of float, shape (ncells, ntouching, 3)
+        Physical quadrature points for touching-cell integration.
+    touching_weights : ndarray of float, shape (ntouching,)
+        Touching-cell quadrature weights, summing to one.
+
+    Notes
+    -----
+    Construct with `from_mesh`. Geometry and quadrature are reused across
+    streamed blocks. Frozen fields prevent reassignment; array storage
+    remains mutable.
+    """
 
     tetrahedra: NDArray
     sources: _SourceGeometry

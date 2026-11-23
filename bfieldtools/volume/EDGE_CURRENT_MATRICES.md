@@ -175,8 +175,7 @@ sparse reconstruction operators from [basis.py](basis.py):
 
 ```python
 topology = TetraTopology.from_mesh(mesh)
-gauge = TreeCotreeGauge.from_topology(topology)
-basis = build_edge_current_basis(mesh, topology, gauge)
+basis = build_cell_current_basis(mesh, topology)
 R = resistance_matrix(basis, resistivity)  # scalar or one value per cell
 J = reconstruct_currents(basis, coefficients)  # (ncells, 3)
 ```
@@ -297,7 +296,11 @@ assemble their submatrices directly. With cavities or handles, the gradient
 kernel, boundary conditions, and possible missing global current patterns
 must be treated explicitly as described in
 [THEORY.md](THEORY.md#boundaries-global-loops-and-the-implementation-basis);
-the solid-ball construction above is not a general topology algorithm.
+the implemented gauge extends the solid-ball construction by contracting each
+connected boundary surface to a separate root. A spanning tree per conductor
+then removes one extra potential freedom per cavity. Cotree curls remain
+independent; `build_flux_basis` appends any missing handle currents using
+stacked-nullspace SVD. This is the single complete-space builder for all cases.
 
 ## Computational precedents and reference-cell equivalence
 
