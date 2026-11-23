@@ -4,9 +4,11 @@ from . import mesh_magnetics
 from . import mesh_calculus
 from . import line_magnetics
 from . import line_conductor
+from . import point_magnetics
 from . import coil_optimize
 from . import sphtools
 from . import suhtools
+from . import sensors
 from . import thermal_noise
 from . import utils
 from . import integrals
