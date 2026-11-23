@@ -46,17 +46,23 @@ Resistance, inductance, generalized decay rates, and external-loop coupling
 agree under change of basis against an independently constructed full
 divergence-nullspace ring basis. Tests cover complex coefficients, energy,
 permutations/orientations, geometric scaling,
-nonmanifold edge/vertex rejection, invalid supplied fluxes, and the dense size
-guard. These establish algebraic completeness and assembly compatibility, not
+nonmanifold edge/vertex rejection and invalid supplied fluxes. These establish algebraic completeness and assembly compatibility, not
 spatial convergence of a torus response. The augmented constructor uses the
 cavity-aware tree gauge for all local curls and appends SVD modes only for handles. Tests assert that balls and
-cavity-only solids skip dense SVD and face reconstruction, even with a tiny
-dense-allocation limit.
+cavity-only solids skip SVD and face reconstruction, even with a one-iteration
+solver limit.
 A standalone global-mode test verifies that extraction works without constructing
 a local gauge. Builder tests cover direct topology input, forwarding of SVD
 settings, and equivalence of direct local-edge/global construction to full
 face-flux RT0 reconstruction. The torus example independently checks physical
 face-flux continuity, cell conservation, and boundary leakage.
+
+Sparse global modes are compared with dense nullspaces on a ring, disconnected
+rings, and a wide two-handle stack. A refined ring with over 2,000 interior
+faces is also solved without converting the stack to dense storage. Tests
+verify that the solver requests one extra singular value and reject missing
+zero modes, extra zero modes, an unresolved gap, inaccurate or dependent
+vectors, nonfinite results, and solver nonconvergence.
 
 Run the backend-independent example with
 `uv run --locked python examples/volume/global_currents.py`; append `--show`

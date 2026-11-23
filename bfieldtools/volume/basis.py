@@ -100,7 +100,7 @@ def build_cell_current_basis(
     topology: TetraTopology,
     *,
     rtol: float = 1e-10,
-    max_dense_entries: int = 4_000_000,
+    maxiter: int | None = None,
 ) -> CellCurrentBasis:
     """Build local edge-curl currents and append global harmonic currents.
 
@@ -112,8 +112,9 @@ def build_cell_current_basis(
         Connectivity and orientations, matching the mesh's ordered cells.
     rtol : float, default 1e-10
         Relative SVD rank tolerance for global-mode extraction.
-    max_dense_entries : int, default 4000000
-        Dense-allocation limit for global-mode extraction.
+    maxiter : int or None, optional
+        Maximum ARPACK iterations for global-mode extraction. None uses
+        SciPy's default.
 
     Returns
     -------
@@ -126,14 +127,13 @@ def build_cell_current_basis(
     A cavity-aware cotree gauge selects the local edges. Their currents are
     constructed directly from the edge-curl formula. Only global face-flux
     modes are reconstructed with RT0 and appended. Balls and cavity-only
-    solids need no face reconstruction or dense SVD. For handles, the SVD
-    uses the identity face-flux metric and remains a size-limited dense solve.
+    solids need no face reconstruction or SVD. For handles, sparse SVD
+    finds the global modes and one extra singular value to check the gap.
+    Global modes use the identity face-flux metric.
     """
     _check_connectivity(mesh, topology)
     gauge = tree_cotree_gauge(topology)
-    global_fluxes = _global_fluxes(
-        topology, rtol=rtol, max_dense_entries=max_dense_entries
-    )
+    global_fluxes = _global_fluxes(topology, rtol=rtol, maxiter=maxiter)
     local = cell_current_operators(mesh, topology, gauge.retained_edges)
     if global_fluxes.shape[1] == 0:
         return CellCurrentBasis(mesh, local)

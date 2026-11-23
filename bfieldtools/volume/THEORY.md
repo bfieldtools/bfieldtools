@@ -535,8 +535,11 @@ edges. The extra $N_b-N_c$ constraints remove cavity-related potential gradients
 The remaining original edge curls are independent without numerical QR.
 The number of missing global modes equals the sum of boundary genera.
 If it is zero, construction stays sparse and no SVD is performed. Otherwise,
-the identity-metric stack uses size-limited dense SVD; a large-mesh sparse
-nullspace solver remains future work.
+the identity-metric stack uses partial sparse SVD. It requests $b_1+1$ smallest
+singular values: $b_1$ near-zero values for the global modes and one nonzero
+value to verify a spectral gap. Zero rows pad wide stacks without changing
+the right nullspace. Vector residuals and orthogonality are checked directly;
+unresolved gaps and solver failures are reported instead of using dense SVD.
 `build_cell_current_basis(mesh, topology)` is the main construction path. It
 evaluates the selected edge curls directly as Cartesian cell currents and
 reconstructs only the appended global face-flux modes with RT0. This avoids

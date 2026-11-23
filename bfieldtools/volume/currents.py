@@ -2,7 +2,7 @@
 
 Global modes are the right nullspace of the sparse stacked divergence and
 transpose-curl operators. A sparse tree gauge selects local curls; only
-handle modes require a size-limited dense SVD.
+handle modes require a partial sparse SVD.
 """
 
 from __future__ import annotations
@@ -11,8 +11,8 @@ from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.linalg import svd
 from scipy.sparse import coo_matrix, csr_matrix, hstack, vstack
+from scipy.sparse.linalg import ArpackError, svds
 
 from .topology import TetraTopology, tree_cotree_gauge
 
@@ -65,7 +65,7 @@ class ConservedFluxBasis:
 
 
 def build_flux_basis(
-    topology: TetraTopology, *, rtol: float = 1e-10, max_dense_entries: int = 4_000_000
+    topology: TetraTopology, *, rtol: float = 1e-10, maxiter: int | None = None
 ) -> ConservedFluxBasis:
     """Build the complete current space for balls, cavities, and handles.
 
@@ -76,16 +76,14 @@ def build_flux_basis(
     conservation and orthogonality to all local curls. These global modes use
     the identity face-flux metric, not geometry-weighted RT0 mass weighting.
 
-    Balls and solids with cavities but no handles require no dense solve.
-    For handles, rtol sets the SVD rank threshold relative to the largest
-    singular value; max_dense_entries bounds each dense input and the square
-    right-singular-vector workspace, not total memory. The stack is sparse,
-    but its reference nullspace solve is dense.
+    Balls and solids with cavities but no handles skip the SVD. For handles,
+    request n_global + 1 smallest singular values: the first n_global must
+    be zero within rtol, and the extra value must show a clear spectral gap.
+    The tolerance is scaled by a sparse matrix-norm bound. maxiter limits
+    ARPACK iterations; None uses SciPy's default. No dense stack is formed.
     """
     gauge = tree_cotree_gauge(topology)
-    global_fluxes = _global_fluxes(
-        topology, rtol=rtol, max_dense_entries=max_dense_entries
-    )
+    global_fluxes = _global_fluxes(topology, rtol=rtol, maxiter=maxiter)
     fluxes = hstack((gauge.curl, global_fluxes), format="csr")
     return ConservedFluxBasis(fluxes, gauge.retained_edges, topology.n_global)
 
@@ -94,17 +92,17 @@ def _global_fluxes(
     topology: TetraTopology,
     *,
     rtol: float,
-    max_dense_entries: int,
+    maxiter: int | None,
 ) -> csr_matrix:
     """Find global modes from topology alone, independently of local gauging."""
     if not np.isfinite(rtol) or not 0 < rtol < 1:
         raise ValueError("rtol must be finite and between zero and one")
-    if (
-        isinstance(max_dense_entries, (bool, np.bool_))
-        or not isinstance(max_dense_entries, (int, np.integer))
-        or max_dense_entries < 1
+    if maxiter is not None and (
+        isinstance(maxiter, (bool, np.bool_))
+        or not isinstance(maxiter, (int, np.integer))
+        or maxiter < 1
     ):
-        raise ValueError("max_dense_entries must be a positive integer")
+        raise ValueError("maxiter must be a positive integer or None")
     n_global = topology.n_global
     if n_global == 0:
         return csr_matrix((len(topology.faces), 0), dtype=float)
@@ -113,15 +111,7 @@ def _global_fluxes(
     divergence = topology.divergence[:, face_ids].astype(float)
     local = topology.curl[face_ids][:, edge_ids].astype(float)
     stacked = vstack((divergence, local.T), format="csr")
-    nfaces = len(face_ids)
-    if max(stacked.shape[0] * nfaces, nfaces**2) > max_dense_entries:
-        raise ValueError("dense reference exceeds max_dense_entries")
-    # Wide stacks need full Vh to include implicit zero singular values.
-    _, singular, vh = svd(stacked.toarray(), full_matrices=stacked.shape[0] < nfaces)
-    rank = int(np.count_nonzero(singular > rtol * singular.max()))
-    harmonic = vh[rank:].T
-    if harmonic.shape[1] != n_global:
-        raise ValueError("inconsistent numerical ranks; adjust rtol")
+    harmonic = _nullspace_with_gap(stacked, n_global, rtol=rtol, maxiter=maxiter)
     return coo_matrix(
         (
             harmonic.ravel(),
@@ -132,3 +122,61 @@ def _global_fluxes(
         ),
         shape=(len(topology.faces), n_global),
     ).tocsr()
+
+
+def _nullspace_with_gap(
+    stacked: csr_matrix, n_global: int, *, rtol: float, maxiter: int | None
+) -> NDArray[np.float64]:
+    """Find the global modes and one nonzero singular value to check the gap.
+
+    Zero rows make a wide stack square without changing its right nullspace.
+    This keeps all zero modes visible to the partial SVD. A larger ARPACK
+    search space helps resolve repeated zero values on separate conductors.
+    A fixed random seed makes repeated constructions reproducible.
+
+    Reject an unresolved gap, inaccurate vectors, or solver failure rather
+    than returning an incomplete current space. Only the few requested
+    vectors are dense; the stacked matrix stays sparse.
+    """
+    nrows, nfaces = stacked.shape
+    if nrows < nfaces:
+        stacked = vstack((stacked, csr_matrix((nfaces - nrows, nfaces))), format="csr")
+    k = n_global + 1
+    try:
+        _, singular, vh = svds(
+            stacked,
+            k=k,
+            which="SM",
+            solver="arpack",
+            tol=0,
+            ncv=min(nfaces - 1, max(40, 8 * k)),
+            maxiter=maxiter,
+            return_singular_vectors="vh",
+            rng=0,
+        )
+    except ArpackError as error:
+        raise RuntimeError(
+            "global-current sparse SVD did not converge; increase maxiter"
+        ) from error
+    order = np.argsort(singular)
+    singular, vh = singular[order], vh[order]
+    if not np.all(np.isfinite(singular)) or not np.all(np.isfinite(vh)):
+        raise RuntimeError("global-current sparse SVD returned nonfinite values")
+    # ||A||_2 <= sqrt(||A||_1 * ||A||_inf), computed without a second SVD.
+    magnitude = abs(stacked)
+    scale = np.sqrt(
+        float(magnitude.sum(axis=0).max()) * float(magnitude.sum(axis=1).max())
+    )
+    threshold = rtol * scale
+    if singular[n_global - 1] > threshold or singular[n_global] <= 10 * threshold:
+        raise RuntimeError(
+            "global-current spectral gap is unresolved: expected "
+            f"{n_global} zero modes, singular values={singular}; "
+            "adjust rtol or increase maxiter"
+        )
+    harmonic = vh[:n_global].T
+    residual = np.linalg.norm(stacked @ harmonic, axis=0).max()
+    orthogonality = np.linalg.norm(harmonic.T @ harmonic - np.eye(n_global))
+    if residual > threshold or orthogonality > max(rtol, 256 * np.finfo(float).eps):
+        raise RuntimeError("global-current sparse SVD vectors failed residual checks")
+    return harmonic

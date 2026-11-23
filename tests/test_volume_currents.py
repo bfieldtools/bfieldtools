@@ -1,11 +1,13 @@
 """Complete volume currents on handles, cavities, and disconnected solids."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 from scipy.linalg import eigvalsh, null_space
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, diags, vstack
+from scipy.sparse.linalg import ArpackNoConvergence
 
 from bfieldtools.volume import (
     ConservedFluxBasis,
@@ -144,10 +146,8 @@ def test_cell_builder_matches_full_face_reconstruction(mesh, mocker):
     construct = mocker.patch(
         "bfieldtools.volume.basis._global_fluxes", wraps=_global_fluxes
     )
-    actual = build_cell_current_basis(
-        mesh, topology, rtol=1e-9, max_dense_entries=1_000_000
-    )
-    construct.assert_called_once_with(topology, rtol=1e-9, max_dense_entries=1_000_000)
+    actual = build_cell_current_basis(mesh, topology, rtol=1e-9, maxiter=1000)
+    construct.assert_called_once_with(topology, rtol=1e-9, maxiter=1000)
     assert actual.n_dofs == reference.n_dofs
     for a, b in zip(actual.operators, reference.operators):
         np.testing.assert_allclose(a.toarray(), b.toarray(), atol=1e-13)
@@ -161,7 +161,7 @@ def test_global_fluxes_are_independent_of_gauge(mocker):
         "bfieldtools.volume.currents.tree_cotree_gauge",
         side_effect=AssertionError("global modes must not build a gauge"),
     )
-    fluxes = _global_fluxes(topology, rtol=1e-10, max_dense_entries=4_000_000)
+    fluxes = _global_fluxes(topology, rtol=1e-10, maxiter=None)
     assert topology.n_global == 1
     assert fluxes.shape == (len(topology.faces), 1)
     np.testing.assert_allclose(topology.divergence @ fluxes.toarray(), 0, atol=1e-13)
@@ -172,6 +172,134 @@ def test_global_fluxes_are_independent_of_gauge(mocker):
         atol=1e-13,
     )
     np.testing.assert_allclose((fluxes.T @ fluxes).toarray(), np.eye(1), atol=1e-13)
+
+
+@pytest.mark.parametrize(
+    "mesh",
+    [
+        ring_mesh(),
+        double_mesh(ring_mesh()),
+        cube_mesh(
+            5,
+            omit=tuple(
+                (x, y, z)
+                for x in range(5)
+                for y in range(5)
+                for z in range(5)
+                if z != 0 or (x, y) in ((1, 2), (3, 2))
+            ),
+        ),
+    ],
+)
+def test_sparse_global_space_matches_dense_reference(mesh, mocker):
+    from bfieldtools.volume import currents
+
+    topology = build_topology(mesh)
+    faces = ~topology.boundary_face_mask
+    stacked = vstack(
+        (
+            topology.divergence[:, faces].astype(float),
+            topology.curl[faces][:, ~topology.boundary_edge_mask].T.astype(float),
+        ),
+        format="csr",
+    )
+    expected = null_space(stacked.toarray(), rcond=1e-10)
+    assert expected.shape[1] == topology.n_global
+    solve = mocker.spy(currents, "svds")
+    # Neither the full stacked matrix nor a sparse Gram matrix may be
+    # converted to dense storage inside the construction.
+    with patch.object(
+        csr_matrix, "toarray", side_effect=AssertionError("dense conversion")
+    ):
+        fluxes = currents._global_fluxes(topology, rtol=1e-10, maxiter=1000)
+    actual = fluxes[faces].toarray()
+    np.testing.assert_allclose(actual, expected @ (expected.T @ actual), atol=1e-13)
+    np.testing.assert_allclose(actual.T @ actual, np.eye(topology.n_global), atol=1e-13)
+    assert solve.call_args.kwargs["k"] == topology.n_global + 1
+    assert solve.call_args.kwargs["which"] == "SM"
+    solved_matrix = solve.call_args.args[0]
+    assert solved_matrix.shape[0] >= solved_matrix.shape[1]
+    singular = np.sort(solve.spy_return[1])
+    assert singular[-2] < 1e-12
+    assert singular[-1] > 1e-3
+
+
+def test_sparse_global_modes_on_refined_ring():
+    from bfieldtools.volume.currents import _global_fluxes
+
+    mesh = cube_mesh(6, omit=tuple((2, 2, z) for z in range(6)))
+    topology = build_topology(mesh)
+    assert np.count_nonzero(~topology.boundary_face_mask) > 2000
+    with patch.object(
+        csr_matrix, "toarray", side_effect=AssertionError("dense conversion")
+    ):
+        fluxes = _global_fluxes(topology, rtol=1e-10, maxiter=1000)
+    assert fluxes.shape == (len(topology.faces), 1)
+    np.testing.assert_allclose((topology.divergence @ fluxes).data, 0, atol=1e-13)
+    np.testing.assert_allclose((fluxes.T @ fluxes).toarray(), [[1]], atol=1e-13)
+
+
+def test_sparse_svd_sorts_singular_vectors(mocker):
+    from bfieldtools.volume.currents import _nullspace_with_gap
+
+    matrix = diags(np.arange(8, dtype=float), format="csr")
+    mocker.patch(
+        "bfieldtools.volume.currents.svds",
+        return_value=(
+            None,
+            np.array([1.0, 0.0]),
+            np.eye(8)[[1, 0]],
+        ),
+    )
+    actual = _nullspace_with_gap(matrix, 1, rtol=1e-10, maxiter=None)
+    np.testing.assert_array_equal(actual[:, 0], np.eye(8)[0])
+
+
+@pytest.mark.parametrize("singular", [[0.01, 1.0], [0.0, 0.0], [0.0, 1e-12]])
+def test_sparse_svd_rejects_unresolved_spectral_gap(singular, mocker):
+    from bfieldtools.volume.currents import _nullspace_with_gap
+
+    matrix = diags(np.arange(8, dtype=float), format="csr")
+    mocker.patch(
+        "bfieldtools.volume.currents.svds",
+        return_value=(
+            None,
+            np.asarray(singular),
+            np.eye(8)[:2],
+        ),
+    )
+    with pytest.raises(RuntimeError, match="spectral gap"):
+        _nullspace_with_gap(matrix, 1, rtol=1e-10, maxiter=None)
+
+
+@pytest.mark.parametrize("invalid", ["residual", "orthogonality", "nonfinite"])
+def test_sparse_svd_rejects_invalid_vectors(invalid, mocker):
+    from bfieldtools.volume.currents import _nullspace_with_gap
+
+    n_global = 2 if invalid == "orthogonality" else 1
+    diagonal = np.r_[np.zeros(n_global), np.arange(1, 9 - n_global)]
+    matrix = diags(diagonal, format="csr")
+    singular = np.r_[np.zeros(n_global), 1.0]
+    vh = np.eye(8)[: n_global + 1]
+    if invalid == "residual":
+        vh[0] = np.eye(8)[1]
+    elif invalid == "orthogonality":
+        vh[1] = vh[0]
+    else:
+        vh[0, 0] = np.nan
+    mocker.patch("bfieldtools.volume.currents.svds", return_value=(None, singular, vh))
+    with pytest.raises(RuntimeError, match="residual checks|nonfinite"):
+        _nullspace_with_gap(matrix, n_global, rtol=1e-10, maxiter=None)
+
+
+def test_sparse_svd_reports_nonconvergence(mocker):
+    from bfieldtools.volume.currents import _nullspace_with_gap
+
+    failure = ArpackNoConvergence("iteration limit", np.empty(0), np.empty((8, 0)))
+    mocker.patch("bfieldtools.volume.currents.svds", side_effect=failure)
+    with pytest.raises(RuntimeError, match="did not converge") as error:
+        _nullspace_with_gap(csr_matrix(np.eye(8)), 1, rtol=1e-10, maxiter=1)
+    assert error.value.__cause__ is failure
 
 
 def test_ring_global_current_crosses_cut_local_curls_do_not():
@@ -295,32 +423,28 @@ def test_reject_nonmanifold_boundaries():
 
 
 @pytest.mark.parametrize("mesh", [cube_mesh(2), cube_mesh(3, omit=((1, 1, 1),))])
-def test_no_handles_needs_no_dense_solve(mesh, mocker):
+def test_no_handles_needs_no_svd_or_face_reconstruction(mesh, mocker):
     mocker.patch(
-        "bfieldtools.volume.currents.svd", side_effect=AssertionError("unexpected SVD")
+        "bfieldtools.volume.currents.svds", side_effect=AssertionError("unexpected SVD")
     )
     topology = build_topology(mesh)
     mocker.patch(
         "bfieldtools.volume.basis.cell_face_current_operators",
         side_effect=AssertionError("unexpected face reconstruction"),
     )
-    basis = build_cell_current_basis(mesh, topology, max_dense_entries=1)
+    basis = build_cell_current_basis(mesh, topology, maxiter=1)
     assert topology.n_global == 0
     assert basis.n_dofs > 0
 
 
-def test_dense_guard_and_invalid_tolerance():
+def test_invalid_svd_settings():
     topology = build_topology(ring_mesh())
-    with pytest.raises(ValueError, match="max_dense_entries"):
-        build_cell_current_basis(
-            mesh=ring_mesh(), topology=topology, max_dense_entries=1
-        )
     for rtol in (0, -1, 1, np.nan):
         with pytest.raises(ValueError, match="rtol"):
             build_flux_basis(topology, rtol=rtol)
-    for size in (0, 1.5, True):
-        with pytest.raises(ValueError, match="max_dense_entries"):
-            build_flux_basis(topology, max_dense_entries=size)
+    for limit in (0, -1, 1.5, True):
+        with pytest.raises(ValueError, match="maxiter"):
+            build_flux_basis(topology, maxiter=limit)
 
 
 def test_reconstruction_rejects_invalid_fluxes_and_connectivity():

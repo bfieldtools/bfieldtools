@@ -19,7 +19,7 @@ cell edges. ``--no-show`` runs the numerical checks without opening a window;
 ``--major-sections``, ``--minor-sections``, and reduce ``--max-volume`` (m^3) for
 mesh studies. ``--check-convergence`` tightens integration on the same mesh;
 this does not establish spatial accuracy or skin-depth resolution. The
-global-mode extraction uses a size-limited dense SVD.
+global modes use sparse SVD with one extra singular value to check the gap.
 """
 
 import argparse

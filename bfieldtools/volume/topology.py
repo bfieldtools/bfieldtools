@@ -333,35 +333,37 @@ def divergence_matrix(topology: TetraTopology) -> csr_matrix:
 
 
 def tree_cotree_gauge(topology: TetraTopology) -> TreeCotreeGauge:
-    """Select independent local edge curls for solids with cavities and handles.
+    """Choose the local current basis by fixing edge-potential coefficients.
 
     Parameters
     ----------
     topology : TetraTopology
-        Connectivity of a conforming, orientable manifold conductor mesh.
+        Mesh connectivity for conductors with closed boundary surfaces.
 
     Returns
     -------
     TreeCotreeGauge
-        Tree edges fixed to zero and the retained local edge-curl basis.
-        Boundary edges belong to neither set.
+        The tree edges whose coefficients are set to zero and the remaining
+        edges used for local currents. Boundary edges are excluded from both.
 
     Notes
     -----
-    Each connected boundary surface is contracted to its own graph vertex.
-    A spanning tree per conductor joins these representative vertices and
-    the interior vertices. All remaining nonboundary edges form the cotree
-    current basis.
+    First, give each interior vertex its own graph label. Give all vertices
+    on the same boundary surface a shared label. Each cavity wall gets a
+    different label from the outer surface.
 
-    Cavities introduce additional boundary surfaces. The scalar gauge
-    potential can have a different constant on each surface while preserving
-    zero boundary-edge coefficients. Keeping a separate graph vertex for
-    each surface lets the spanning tree fix those constant differences: each
-    cavity contributes one additional tree edge. Giving all surfaces the
-    same vertex label would miss these zero-current freedoms.
+    Next, build one spanning tree per connected conductor. Each tree joins
+    that conductor's interior vertices and boundary surfaces. Set the edge
+    potentials on the tree to zero. The other nonboundary edges form the
+    local current basis, called the cotree basis.
 
-    This selects local curls only. Handle currents are added separately by
-    `bfieldtools.volume.build_cell_current_basis` using `topology.n_global`.
+    The scalar gauge potential may have a different constant on each boundary
+    surface. These differences change edge potentials without changing the
+    current. The tree fixes those differences, adding one constraint per
+    cavity. Using one shared label for all surfaces would miss them.
+
+    This function builds local currents only. For handles such as a torus,
+    `bfieldtools.volume.build_cell_current_basis` adds the global currents.
     """
     if not isinstance(topology, TetraTopology):
         raise TypeError("topology must be a TetraTopology")
@@ -387,40 +389,33 @@ def tree_cotree_gauge(topology: TetraTopology) -> TreeCotreeGauge:
 def _contract_boundary_surfaces(
     topology: TetraTopology,
 ) -> tuple[NDArray[np.int64], int]:
-    """Label interior vertices individually and boundary surfaces collectively.
+    """Give interior vertices separate labels and each surface a shared label.
 
     Parameters
     ----------
     topology : TetraTopology
-        Mesh connectivity. Cached boundary analysis validates manifoldness
-        and labels each connected surface, including cavity walls.
+        Mesh connectivity. Boundary analysis checks that the surfaces are
+        closed and connected properly, then labels each surface.
 
     Returns
     -------
     vertex_map : ndarray of int, shape (n_vertices,)
-        Maps each original mesh vertex to a vertex label for a smaller
-        graph. Each interior vertex gets its own label. All vertices on
-        the same connected boundary surface share one label; different
-        boundary surfaces get different labels. Unused vertices map to -1.
+        Graph label for each mesh vertex. Each interior vertex gets its own
+        label. All vertices on one boundary surface share a label. Different
+        surfaces get different labels. Unused vertices have label -1.
     nvertices : int
-        Number of distinct graph vertices: interior vertices plus connected
-        boundary surfaces.
+        Number of graph vertices: interior vertices plus boundary surfaces.
 
     Notes
     -----
-    The labels belong to vertices, not edges. For two interior vertices
-    and one cavity, the interior vertices get labels 0 and 1. All vertices
-    on one boundary surface share label 2, and those on the other surface
-    share label 3. Which surface is outer does not affect the construction.
+    For two interior vertices and one cavity, the interior vertices get
+    labels 0 and 1. All vertices on one surface share label 2, and all
+    vertices on the other surface share label 3.
 
-    Mesh connectivity is not modified. The next step maps each candidate
-    edge to a pair of endpoint labels to construct the smaller graph. Edges
-    whose endpoints have the same label become self-loops and cannot enter
-    the spanning tree. This can also happen to an interior edge joining two
-    vertices on the same boundary surface.
-
-    Keeping cavity walls separate from the outer surface lets the tree fix
-    the relative scalar-potential constants on those surfaces.
+    Only the labels are created here; the mesh is not changed. The next
+    step represents each edge by its two endpoint labels. If both labels
+    are equal, the edge cannot join different graph vertices and is excluded
+    from tree selection. It can still belong to the cotree current basis.
     """
     boundary_labels, nboundary, _ = topology._boundary_info
     interior = topology.active_vertex_mask & ~topology.boundary_vertex_mask
@@ -435,32 +430,37 @@ def _contract_boundary_surfaces(
 def _spanning_tree_edges(
     topology: TetraTopology, vertex_map: NDArray[np.int64], nvertices: int
 ) -> NDArray[np.int64]:
-    """Choose deterministic mesh edges joining the contracted graph vertices.
+    """Choose one spanning tree per connected conductor.
 
     Parameters
     ----------
     topology : TetraTopology
-        Mesh edge connectivity and boundary masks.
+        Mesh edges and boundary masks.
     vertex_map : ndarray of int, shape (n_vertices,)
-        Original-to-contracted vertex mapping from boundary contraction.
+        Graph label for each mesh vertex from `_contract_boundary_surfaces`.
     nvertices : int
-        Number of contracted graph vertices.
+        Number of vertices in the smaller graph.
 
     Returns
     -------
     ndarray of int, shape (ntree,)
-        Sorted global mesh-edge indices of one spanning tree per conductor.
-        Potential coefficients on these edges will be fixed to zero.
+        Sorted mesh-edge indices chosen for the trees. Their potential
+        coefficients will be set to zero.
 
     Notes
     -----
-    An interior edge joining vertices on the same boundary surface becomes
-    a self-loop after relabeling. Discard these pairs and keep the first
-    global edge for each remaining pair of endpoint labels.
+    Ignore boundary edges and edges whose two endpoint labels are equal.
+    For several edges with the same pair of labels, keep the first one.
+    An interior edge can have equal endpoint labels when both vertices lie
+    on the same boundary surface, such as a cube's body diagonal.
 
-    A spanning forest has nvertices - n_components edges. With separate
-    boundary-surface vertices this removes one gauge freedom per interior
-    vertex and one per additional boundary surface of each conductor.
+    Separate conductors have no edges between them. `minimum_spanning_tree`
+    automatically returns one tree for each conductor, together called a
+    forest. The total edge count is nvertices - n_components: one edge per
+    interior vertex plus one per cavity.
+
+    Store mesh edge indices plus one as graph weights, because zero means
+    no edge. Subtract one from the returned weights to recover mesh indices.
     """
     candidates = np.flatnonzero(~topology.boundary_edge_mask)
     pairs = np.sort(vertex_map[topology.edges[candidates]], axis=1)
@@ -487,26 +487,27 @@ def _spanning_tree_edges(
 def _retained_cotree_edges(
     topology: TetraTopology, tree_edges: NDArray[np.int64]
 ) -> NDArray[np.intp]:
-    """Retain nonboundary edges outside the tree and check the current count.
+    """Keep edges outside the tree and boundary, then check the basis size.
 
     Parameters
     ----------
     topology : TetraTopology
-        Face/edge connectivity and the topological handle count.
+        Mesh connectivity and the number of global handle currents.
     tree_edges : ndarray of int, shape (ntree,)
-        Global mesh-edge indices selected for gauge fixing.
+        Mesh-edge indices whose potential coefficients are fixed to zero.
 
     Returns
     -------
     ndarray of int, shape (n_dofs,)
-        Sorted edge indices whose original curls form the local basis.
+        Sorted indices of the remaining edges. Their curls form the local
+        current basis.
 
     Notes
     -----
-    Removing tree edges fixes zero-current potential freedoms; it does not
-    remove physical currents. The retained local count plus the handle-mode
-    count must equal the dimension of the complete conserved face-flux space.
-    That space has one redundant cell balance per connected conductor.
+    Fixing tree-edge potentials removes duplicate ways to represent the
+    same current. The local basis plus the global handle currents must
+    span all currents that conserve charge and stay inside the conductor.
+    Check their count against the size of that complete current space.
     """
     retained = ~topology.boundary_edge_mask.copy()
     retained[tree_edges] = False
@@ -522,7 +523,7 @@ def _retained_cotree_edges(
 
 
 def _boundary_components(topology: TetraTopology):
-    """Validate manifold/face connectivity; label boundaries and count handles."""
+    """Check boundaries, label each surface, and count global handle currents."""
     if not isinstance(topology, TetraTopology):
         raise TypeError("topology must be a TetraTopology")
     boundary_faces = topology.faces[topology.boundary_face_mask]

@@ -40,7 +40,7 @@ J = reconstruct_currents(basis, coefficients)
 cavities, handles, and disconnected combinations. It builds local Cartesian
 currents directly from cotree edge curls, reconstructs only the global
 face-flux modes with RT0, and appends their component operators. The options
-`rtol` and `max_dense_entries` control global-mode SVD. No complete face-flux
+`rtol` and `maxiter` control global-mode extraction. No complete face-flux
 basis is constructed along this path.
 
 For diagnostics or a custom conserved flux space, the lower-level
@@ -90,11 +90,15 @@ basis = build_cell_current_basis(mesh, topology)
 
 Internally, the builder composes three steps:
 
-1. `tree_cotree_gauge` contracts each connected boundary surface to its own root
-   and selects a spanning forest joining these roots and interior vertices.
-   Setting its tree-edge potentials to zero removes interior nodal gradients
-   and the additional gauge freedom from each cavity. Remaining cotree edges
-   supply independent original local curls without QR or numerical rank selection.
+1. `tree_cotree_gauge` gives each interior vertex its own graph label. All
+   vertices on the same boundary surface share one label; each cavity wall
+   gets a separate label from the outer surface. It then builds **one tree
+   per connected conductor**, joining its interior vertices and boundary
+   surfaces. There is no separate tree for each boundary surface. Setting
+   tree-edge potentials to zero fixes the potential gauge, including the
+   constant differences between boundary surfaces. Each cavity adds one tree
+   constraint. The remaining nonboundary edges form the independent local
+   current basis, without QR or numerical rank selection.
 2. `cell_current_operators` evaluates those local edge curls directly in each
    cell, using opposing edge vectors and cell volumes.
 3. `_global_fluxes` depends only on topology and extracts the right nullspace
@@ -105,11 +109,17 @@ Internally, the builder composes three steps:
    face-flux metric keeps these representatives geometry-independent; they are
    not RT0 mass-weighted.
 
-Balls and cavity-only solids use sparse edge construction throughout and skip
-face reconstruction. For handles,
-SVD refuses a dense stack or square right-singular-vector workspace above
-`max_dense_entries` (default four million entries each, not a total-memory bound).
-A sparse nullspace solver remains future work. No meshing backend is required.
+Balls and cavity-only solids use sparse edge construction and skip SVD and
+face reconstruction. For handles, `scipy.sparse.linalg.svds` requests the
+`n_global + 1` smallest singular values with ARPACK. The values are sorted:
+the first `n_global` must be below `rtol` times a sparse matrix-norm bound,
+and the extra value must be more than ten times that threshold. Direct
+residual and orthogonality checks validate the returned vectors.
+
+If the stack has more columns than rows, zero rows make it square without
+changing its right nullspace. The full stack stays sparse. `maxiter` limits
+ARPACK iterations; None uses SciPy's default. An unresolved gap or convergence
+failure raises an error, with no dense fallback. No meshing backend is required.
 
 `flux_basis.fluxes` maps coefficients to all globally oriented face fluxes.
 The reference flux builder exposes `local_edges` and `n_global`: local curl columns
